@@ -23,6 +23,15 @@ The defaults are Notepad at top left, disabled at top right, desktop screenshot 
 
 Minimize the settings window to keep the app running. Closing the window exits the app. Settings are saved under %LOCALAPPDATA%\CornerPilot\settings.txt.
 
+## Run at startup
+
+To start Corner Pilot with Windows, use either method:
+
+1. In the app: open the settings window, check Run at Windows startup, then select Save settings. This adds a startup entry named CornerPilot under HKCU\Software\Microsoft\Windows\CurrentVersion\Run. Uncheck it and save to remove the entry.
+2. Manually: press Win+R, type `shell:startup`, press Enter, and put a shortcut to `corner-pilot.exe` in the folder that opens.
+
+The app has no tray icon, so it stays running only while the settings window is minimized.
+
 Screenshots capture only the display under the pointer, so a multi-monitor setup saves one screen, not the whole desktop. Files are PNG and saved in %USERPROFILE%\Pictures\CornerPilot. Each capture creates a new file. A preview appears at the bottom left with Keep and Discard buttons; Discard deletes the file. Click the preview image to open the file in the default picture viewer. The preview hides after 15 seconds, which keeps the file. Protected content may appear black due to Windows capture restrictions. The app does not automatically delete screenshots.
 
 ## Scope
