@@ -1,6 +1,6 @@
 # Corner Pilot
 
-![Corner Pilot](docs/banner.svg)
+![Corner Pilot](docs/hero.png)
 
 ![Settings window](docs/settings.png)
 
