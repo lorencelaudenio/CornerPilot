@@ -1,0 +1,26 @@
+# Corner Pilot
+
+A native Windows desktop app written in Rust. Rest the pointer in a corner of the primary display to trigger its configured action.
+
+## Build and run
+
+Install the Rust stable toolchain with the Windows MSVC target and the Microsoft C++ Build Tools (including the Windows SDK). Then open PowerShell in this folder and run:
+
+    cargo build --release
+    .\target\release\corner-pilot.exe
+
+The executable can be copied to another Windows machine of the same architecture. No third-party Rust crates are required.
+
+## Settings
+
+Choose an action for each corner, enter an executable name or full path for Launch application, and select Save settings. Hold time ranges from 100 to 5000 milliseconds. Move out of the corner before triggering it again. When a corner action triggers, a blue glow pops in that corner and fades out. A toast in the middle of the screen names the running action, such as Opening notepad or Taking screenshot.
+
+The defaults are Notepad at top left, disabled at top right, desktop screenshot at bottom left, and an action menu at bottom right. The menu offers Notepad, screenshot, and settings.
+
+Minimize the settings window to keep the app running. Closing the window exits the app. Settings are saved under %LOCALAPPDATA%\CornerPilot\settings.txt.
+
+Screenshots capture only the display under the pointer, so a multi-monitor setup saves one screen, not the whole desktop. Files are PNG and saved in %USERPROFILE%\Pictures\CornerPilot. Each capture creates a new file. A preview appears at the bottom left and hides after 8 seconds; click it to open the file in the default picture viewer. Protected content may appear black due to Windows capture restrictions. The app does not automatically delete screenshots.
+
+## Scope
+
+Corner detection uses a 5-pixel zone at each corner of the primary display. Other displays can still be captured when the pointer is on them. Application paths are launched without command-line arguments.
