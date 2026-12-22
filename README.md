@@ -21,7 +21,7 @@ The defaults are Notepad at top left, disabled at top right, desktop screenshot 
 
 Minimize the settings window to keep the app running. Closing the window exits the app. Settings are saved under %LOCALAPPDATA%\CornerPilot\settings.txt.
 
-Screenshots capture only the display under the pointer, so a multi-monitor setup saves one screen, not the whole desktop. Files are PNG and saved in %USERPROFILE%\Pictures\CornerPilot. Each capture creates a new file. A preview appears at the bottom left and hides after 8 seconds; click it to open the file in the default picture viewer. Protected content may appear black due to Windows capture restrictions. The app does not automatically delete screenshots.
+Screenshots capture only the display under the pointer, so a multi-monitor setup saves one screen, not the whole desktop. Files are PNG and saved in %USERPROFILE%\Pictures\CornerPilot. Each capture creates a new file. A preview appears at the bottom left with Keep and Discard buttons; Discard deletes the file. Click the preview image to open the file in the default picture viewer. The preview hides after 15 seconds, which keeps the file. Protected content may appear black due to Windows capture restrictions. The app does not automatically delete screenshots.
 
 ## Scope
 

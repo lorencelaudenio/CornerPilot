@@ -340,7 +340,7 @@ unsafe fn flash(a:&mut App,i:usize) {
 const TOAST_W:i32=380;
 const TOAST_H:i32=64;
 const PREVIEW_W:i32=280;
-const PREVIEW_H:i32=190;
+const PREVIEW_H:i32=240;
 unsafe fn toast(a:&App,text:&str) {
  if a.toast==0 {return}
  SetWindowTextW(a.toast,wide(text).as_ptr());
@@ -354,7 +354,7 @@ unsafe fn preview_show(a:&App) {
  let ht=GetSystemMetrics(1);
  SetWindowPos(a.preview,-1,16,ht-PREVIEW_H-16,PREVIEW_W,PREVIEW_H,0x0010|0x0040);
  InvalidateRect(a.preview,null(),1);
- SetTimer(a.preview,5,8000,None);
+ SetTimer(a.preview,5,15000,None);
 }
 const SHUTTER_SECS:f32=0.22;
 const SHUTTER_ALPHA:u8=90;
@@ -552,6 +552,20 @@ unsafe extern "system" fn preview_wnd(h:H,m:u32,w:usize,l:isize)->isize {
     ShowWindow(h,0); KillTimer(h,5);
    } 0
   },
+  0x0111=>{ // WM_COMMAND from the Keep / Discard buttons
+   if !APP.is_null() {
+    let a=&mut *APP;
+    match (w & 0xffff) as usize {
+     600=>{ShowWindow(h,0);KillTimer(h,5);}
+     601=>{
+      if !a.shot_path.is_empty() {let _=fs::remove_file(&a.shot_path);a.shot_path.clear();}
+      toast(a,"Screenshot discarded");
+      ShowWindow(h,0);KillTimer(h,5);
+     }
+     _=>{}
+    }
+   } 0
+  },
   0x0113 if w==5=>{KillTimer(h,5);ShowWindow(h,0);0},
   0x000F=>{
    let mut ps:Paint=std::mem::zeroed();
@@ -560,7 +574,7 @@ unsafe extern "system" fn preview_wnd(h:H,m:u32,w:usize,l:isize)->isize {
     let a=&*APP;
     if a.shot_w>0 && a.shot_h>0 && !a.shot_pixels.is_empty() {
      let iw=(ps.rect.right-ps.rect.left-16).max(1);
-     let ih=(ps.rect.bottom-ps.rect.top-16).max(1);
+     let ih=(ps.rect.bottom-ps.rect.top-52).max(1);
      let scale=((iw as f32)/(a.shot_w as f32)).min((ih as f32)/(a.shot_h as f32));
      let dw=((a.shot_w as f32*scale) as i32).max(1); let dh=((a.shot_h as f32*scale) as i32).max(1);
      let dx=(ps.rect.right-ps.rect.left-dw)/2; let dy=(ps.rect.bottom-ps.rect.top-dh)/2;
@@ -621,6 +635,8 @@ pub fn run() {
  a.flash=CreateWindowExW(0x080800A8,flash_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,FLASH,FLASH,0,0,inst,null_mut());
  a.toast=CreateWindowExW(0x08080088,toast_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,TOAST_W,TOAST_H,0,0,inst,null_mut());
  a.preview=CreateWindowExW(0x08000088,preview_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,PREVIEW_W,PREVIEW_H,0,0,inst,null_mut());
+ control(a.preview,inst,"BUTTON","Keep",0,16,PREVIEW_H-36,118,28,600);
+ control(a.preview,inst,"BUTTON","Discard",0,146,PREVIEW_H-36,118,28,601);
  a.shutter=CreateWindowExW(0x080800A8,shutter_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
  a.neon=CreateWindowExW(0x080800A8,neon_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
  let screen=GetDC(0);
