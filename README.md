@@ -30,3 +30,7 @@ Corner detection uses a 5-pixel zone at each corner of the primary display. Othe
 ## License
 
 MIT, see LICENSE.
+
+## Support
+
+If Corner Pilot is useful to you, you can [buy me a coffee](https://buymeacoffee.com/lorencelaudenio).

@@ -52,6 +52,7 @@ struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
  fn DrawTextW(dc:H,s:*const W,n:i32,r:*mut Rect,fmt:u32)->i32;
  fn SetTextColor(dc:H,color:u32)->u32;
  fn UpdateLayeredWindow(h:H,dst:H,pt:*const Point,size:*const Sz,src:H,srcpt:*const Point,key:u32,blend:*const Blend,flags:u32)->i32;
+ fn SetLayeredWindowAttributes(h:H,key:u32,alpha:u8,flags:u32)->i32;
  fn SetProcessDPIAware()->i32;
 }
 #[link(name="gdi32")] extern "system" {
@@ -188,6 +189,7 @@ struct App {
  config:Config, combos:[H;4], paths:[H;4], dwell:H, status:H,
  flash:H, flash_dc:H, flash_bits:*mut u32, flash_start:Instant, flash_active:bool, flash_corner:usize,
  toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String,
+ shutter:H, shutter_start:Instant, shutter_active:bool,
  active:Option<usize>, entered:Instant, fired:bool, instance:H
 }
 static mut APP:*mut App=null_mut();
@@ -232,10 +234,10 @@ unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
     Err(e)=>label(a.status,&format!("Could not launch: {e}"))
    }
   }
-  2=>{toast(a,"Taking screenshot");
+  2=>{
    match screenshot() {
-   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));MessageBeep(0x40);},
-   Err(e)=>{label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
+   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);toast(a,"Screenshot saved");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));MessageBeep(0x40);},
+   Err(e)=>{toast(a,"Screenshot failed");label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
   }}
   3=>{
    toast(a,"Opening action menu");
@@ -309,6 +311,24 @@ unsafe fn preview_show(a:&App) {
  InvalidateRect(a.preview,null(),1);
  SetTimer(a.preview,5,8000,None);
 }
+const SHUTTER_SECS:f32=0.22;
+const SHUTTER_ALPHA:u8=90;
+unsafe fn shutter(a:&mut App) {
+ if a.shutter==0 {return}
+ let x=GetSystemMetrics(76); let y=GetSystemMetrics(77);
+ let w=GetSystemMetrics(78); let h=GetSystemMetrics(79);
+ SetWindowPos(a.shutter,-1,x,y,w,h,0x0010|0x0040);
+ SetLayeredWindowAttributes(a.shutter,0,SHUTTER_ALPHA,2); // LWA_ALPHA
+ a.shutter_start=Instant::now(); a.shutter_active=true;
+ SetTimer(a.shutter,6,16,None);
+}
+unsafe fn shutter_tick(a:&mut App) {
+ if !a.shutter_active {return}
+ let t=a.shutter_start.elapsed().as_secs_f32()/SHUTTER_SECS;
+ if t>=1.0 {a.shutter_active=false;KillTimer(a.shutter,6);ShowWindow(a.shutter,0);return}
+ let alpha=((1.0-t)*(1.0-t)*SHUTTER_ALPHA as f32) as u8;
+ SetLayeredWindowAttributes(a.shutter,0,alpha,2);
+}
 unsafe fn tick(a:&mut App,h:H) {
  let mut p=Point::default(); if GetCursorPos(&mut p)==0 {return}
  // Four corners of the primary display, with a small activation zone.
@@ -322,8 +342,9 @@ unsafe fn tick(a:&mut App,h:H) {
   if !a.fired && a.entered.elapsed()>=Duration::from_millis(a.config.dwell as u64) {
    a.fired=true;
    let kind=a.config.actions[i]; let path=a.config.paths[i].clone();
-   if kind!=0 {flash(a,i);}
-   action(a,h,kind,&path);
+   // Screenshot first, effects after, so the feedback is not inside the capture.
+   if kind==2 {action(a,h,kind,&path);flash(a,i);}
+   else {if kind!=0 {flash(a,i);} action(a,h,kind,&path);}
   }
  }
 }
@@ -414,6 +435,13 @@ unsafe extern "system" fn preview_wnd(h:H,m:u32,w:usize,l:isize)->isize {
   _=>DefWindowProcW(h,m,w,l)
  }
 }
+unsafe extern "system" fn shutter_wnd(h:H,m:u32,w:usize,l:isize)->isize {
+ match m {
+  0x0084=>-1, // WM_NCHITTEST: click-through
+  0x0113 if w==6=>{if !APP.is_null() {shutter_tick(&mut *APP);} 0},
+  _=>DefWindowProcW(h,m,w,l)
+ }
+}
 pub fn run() {
  unsafe {
  SetProcessDPIAware();
@@ -430,9 +458,13 @@ pub fn run() {
  let preview_class=wide("CornerPilotPreview");
  let wc4=WndClass {style:0,proc:Some(preview_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:CreateSolidBrush(0x00202020),menu:null(),name:preview_class.as_ptr()};
  if RegisterClassW(&wc4)==0 {return}
+ let shutter_class=wide("CornerPilotShutter");
+ let wc5=WndClass {style:0,proc:Some(shutter_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:CreateSolidBrush(0x00FFFFFF),menu:null(),name:shutter_class.as_ptr()};
+ if RegisterClassW(&wc5)==0 {return}
  let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,
   flash:0,flash_dc:0,flash_bits:null_mut(),flash_start:Instant::now(),flash_active:false,flash_corner:0,
   toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),
+  shutter:0,shutter_start:Instant::now(),shutter_active:false,
   active:None,entered:Instant::now(),fired:false,instance:inst});
  APP=&mut *a;
  let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot — Settings").as_ptr(),0x00CF0000 & !0x00040000,0x80000000u32 as i32,0x80000000u32 as i32,635,525,0,0,inst,null_mut());
@@ -440,6 +472,7 @@ pub fn run() {
  a.flash=CreateWindowExW(0x080800A8,flash_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,FLASH,FLASH,0,0,inst,null_mut());
  a.toast=CreateWindowExW(0x08080088,toast_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,TOAST_W,TOAST_H,0,0,inst,null_mut());
  a.preview=CreateWindowExW(0x08000088,preview_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,PREVIEW_W,PREVIEW_H,0,0,inst,null_mut());
+ a.shutter=CreateWindowExW(0x080800A8,shutter_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
  let screen=GetDC(0);
  let flash_dc=CreateCompatibleDC(screen);
  let mut bits:*mut c_void=null_mut();
