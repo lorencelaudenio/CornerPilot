@@ -39,6 +39,7 @@ struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
  fn SendMessageW(h:H,m:u32,w:usize,l:isize)->isize;
  fn SetWindowTextW(h:H,s:*const W)->i32;
  fn LoadCursorW(h:H,id:*const W)->H;
+ fn LoadIconW(h:H,id:*const W)->H;
  fn GetDC(h:H)->H; fn ReleaseDC(h:H,dc:H)->i32;
  fn CreatePopupMenu()->H; fn AppendMenuW(h:H,flags:u32,id:usize,s:*const W)->i32;
  fn TrackPopupMenu(h:H,flags:u32,x:i32,y:i32,res:i32,owner:H,rect:*const c_void)->i32;
@@ -418,7 +419,7 @@ pub fn run() {
  SetProcessDPIAware();
  let inst=GetModuleHandleW(null());
  let class=wide("CornerPilotWindow");
- let wc=WndClass {style:3,proc:Some(wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:LoadCursorW(0,32512usize as *const W),brush:6,menu:null(),name:class.as_ptr()};
+ let wc=WndClass {style:3,proc:Some(wnd),extra:0,wndextra:0,instance:inst,icon:LoadIconW(inst,1usize as *const W),cursor:LoadCursorW(0,32512usize as *const W),brush:6,menu:null(),name:class.as_ptr()};
  if RegisterClassW(&wc)==0 {return}
  let flash_class=wide("CornerPilotFlash");
  let wc2=WndClass {style:0,proc:Some(flash_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:0,menu:null(),name:flash_class.as_ptr()};
