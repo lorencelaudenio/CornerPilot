@@ -22,6 +22,16 @@ struct Rect { left:i32, top:i32, right:i32, bottom:i32 }
 struct Paint { dc:H, erase:i32, rect:Rect, restore:i32, inc:i32, reserved:[u8;32] }
 #[repr(C)] #[derive(Default)]
 struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
+#[repr(C)]
+struct OpenFileName {
+ size:u32, owner:H, instance:H,
+ filter:*const W, custom_filter:*mut W, max_custom:u32, filter_index:u32,
+ file:*mut W, max_file:u32, file_title:*mut W, max_title:u32,
+ initial_dir:*const W, title:*const W, flags:u32,
+ file_offset:u16, file_ext:u16, def_ext:*const W,
+ cust_data:isize, hook:*const c_void, template:*const W,
+ reserved:*mut c_void, reserved2:u32, flags_ex:u32
+}
 
 #[link(name="user32")] extern "system" {
  fn RegisterClassW(c:*const WndClass)->u16;
@@ -70,6 +80,7 @@ struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
 #[link(name="kernel32")] extern "system" { fn GetModuleHandleW(name:*const W)->H; }
 #[link(name="shell32")] extern "system" { fn ShellExecuteW(h:H,op:*const W,file:*const W,params:*const W,dir:*const W,show:i32)->H; }
 #[link(name="winmm")] extern "system" { fn PlaySoundW(sound:*const W,module:H,flags:u32)->i32; }
+#[link(name="comdlg32")] extern "system" { fn GetOpenFileNameW(ofn:*mut OpenFileName)->i32; }
 #[link(name="advapi32")] extern "system" {
  fn RegOpenKeyExW(key:H,sub:*const W,opt:u32,access:u32,out:*mut H)->i32;
  fn RegSetValueExW(key:H,name:*const W,reserved:u32,kind:u32,data:*const u8,len:u32)->i32;
@@ -246,6 +257,25 @@ unsafe fn edit_text(h:H)->String {
  let mut b=vec![0u16;n+1]; SendMessageW(h,0x000D,b.len(),b.as_mut_ptr() as isize);
  String::from_utf16_lossy(&b[..n])
 }
+unsafe fn browse_exe(owner:H)->Option<String> {
+ let mut buf=[0u16;1024];
+ let filter:Vec<W>="Applications (*.exe)\0*.exe\0All files (*.*)\0*.*\0\0".encode_utf16().collect();
+ let title=wide("Choose an application");
+ let ext=wide("exe");
+ let mut ofn:OpenFileName=std::mem::zeroed();
+ ofn.size=std::mem::size_of::<OpenFileName>() as u32;
+ ofn.owner=owner;
+ ofn.filter=filter.as_ptr();
+ ofn.file=buf.as_mut_ptr();
+ ofn.max_file=buf.len() as u32;
+ ofn.filter_index=1;
+ ofn.title=title.as_ptr();
+ ofn.flags=0x00081804; // EXPLORER | FILEMUSTEXIST | PATHMUSTEXIST | HIDEREADONLY
+ ofn.def_ext=ext.as_ptr();
+ if GetOpenFileNameW(&mut ofn)==0 {return None}
+ let len=buf.iter().position(|&c|c==0).unwrap_or(buf.len());
+ Some(String::from_utf16_lossy(&buf[..len]))
+}
 unsafe fn build(h:H,a:&mut App) {
  control(h,a.instance,"STATIC","CORNER PILOT",0,22,16,500,24,0);
  control(h,a.instance,"STATIC","Choose what happens when the pointer rests in each corner.",0,22,43,570,24,0);
@@ -257,7 +287,8 @@ unsafe fn build(h:H,a:&mut App) {
   let cb=control(h,a.instance,"COMBOBOX","",0x0003|0x00200000,112,y,143,180,100+i as H);
   for s in ACTIONS {SendMessageW(cb,0x0143,0,wide(s).as_ptr() as isize);}
   SendMessageW(cb,0x014E,a.config.actions[i],0); a.combos[i]=cb;
-  a.paths[i]=CreateWindowExW(0x200,wide("EDIT").as_ptr(),wide(&a.config.paths[i]).as_ptr(),CHILD|0x00800000|0x0080,265,y,325,26,h,200+i as H,a.instance,null_mut());
+  a.paths[i]=CreateWindowExW(0x200,wide("EDIT").as_ptr(),wide(&a.config.paths[i]).as_ptr(),CHILD|0x00800000|0x0080,265,y,285,26,h,200+i as H,a.instance,null_mut());
+  control(h,a.instance,"BUTTON","Browse",0,555,y,55,26,700+i as H);
  }
  control(h,a.instance,"STATIC","Hold time (milliseconds)",0,22,344,190,22,0);
  a.dwell=CreateWindowExW(0x200,wide("EDIT").as_ptr(),wide(&a.config.dwell.to_string()).as_ptr(),CHILD|0x0080|0x2000,218,340,82,26,h,300,a.instance,null_mut());
@@ -512,6 +543,11 @@ unsafe extern "system" fn wnd(h:H,m:u32,w:usize,l:isize)->isize {
  match m {
   0x0001=>{build(h,&mut *APP);SetTimer(h,1,50,None);0},
   0x0111 if w & 0xffff == 400=>{save_ui(&mut *APP);0},
+  0x0111 if (700..704).contains(&(w & 0xffff))=>{
+   let i=(w & 0xffff)-700;
+   if let Some(p)=browse_exe(h) {SetWindowTextW((*APP).paths[i],wide(&p).as_ptr());}
+   0
+  },
   0x0113 if w==1=>{
    static mut BUSY:bool=false;
    if !BUSY {BUSY=true;tick(&mut *APP,h);BUSY=false;} 0

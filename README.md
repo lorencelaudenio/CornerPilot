@@ -15,7 +15,7 @@ The executable can be copied to another Windows machine of the same architecture
 
 ## Settings
 
-Choose an action for each corner, enter an executable name or full path for Launch application, and select Save settings. Hold time ranges from 100 to 5000 milliseconds. The Run at Windows startup checkbox adds or removes a startup entry when you save. Move out of the corner before triggering it again. When a corner action triggers, a blue glow pops in that corner and fades out, and a neon frame pulses around the screen edges. A toast in the middle of the screen names the running action, such as Opening notepad or Taking screenshot.
+Choose an action for each corner, enter an executable name or full path for Launch application, or use Browse to pick an exe, and select Save settings. Hold time ranges from 100 to 5000 milliseconds. The Run at Windows startup checkbox adds or removes a startup entry when you save. Move out of the corner before triggering it again. When a corner action triggers, a blue glow pops in that corner and fades out, and a neon frame pulses around the screen edges. A toast in the middle of the screen names the running action, such as Opening notepad or Taking screenshot.
 
 The defaults are Notepad at top left, disabled at top right, desktop screenshot at bottom left, and an action menu at bottom right. The menu offers Notepad, screenshot, and settings.
 
