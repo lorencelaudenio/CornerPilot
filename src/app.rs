@@ -232,6 +232,7 @@ struct App {
  flash:H, flash_dc:H, flash_bits:*mut u32, flash_start:Instant, flash_active:bool, flash_corner:usize,
  toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String,
  shutter:H, shutter_start:Instant, shutter_active:bool, shutter_wav:Vec<u8>,
+ neon:H, neon_dc:H, neon_bmp:H, neon_bits:*mut u32, neon_w:i32, neon_h:i32, neon_start:Instant, neon_active:bool,
  active:Option<usize>, entered:Instant, fired:bool, instance:H
 }
 static mut APP:*mut App=null_mut();
@@ -404,6 +405,62 @@ unsafe fn shutter_tick(a:&mut App) {
  let alpha=((1.0-t)*(1.0-t)*SHUTTER_ALPHA as f32) as u8;
  SetLayeredWindowAttributes(a.shutter,0,alpha,2);
 }
+const NEON_SECS:f32=0.7;
+// Glowing rectangle frame around the primary display, drawn once per size.
+unsafe fn neon_render(a:&mut App,w:i32,h:i32) {
+ if w<=0 || h<=0 {return}
+ if w!=a.neon_w || h!=a.neon_h || a.neon_bits.is_null() {
+  if a.neon_dc!=0 {DeleteDC(a.neon_dc);a.neon_dc=0}
+  if a.neon_bmp!=0 {DeleteObject(a.neon_bmp);a.neon_bmp=0}
+  a.neon_bits=null_mut(); a.neon_w=0; a.neon_h=0;
+  let screen=GetDC(0);
+  let dc=CreateCompatibleDC(screen);
+  let mut bits:*mut c_void=null_mut();
+  let info=Bmi {header:BmiHeader {size:40,width:w,height:h,planes:1,bits:32,compression:0,image_size:(w*h*4) as u32,x:0,y:0,used:0,important:0}, colors:[0]};
+  let bmp=if dc!=0 {CreateDIBSection(screen,&info,0,&mut bits,0,0)} else {0};
+  ReleaseDC(0,screen);
+  if dc==0 || bmp==0 || bits.is_null() {if dc!=0 {DeleteDC(dc);} if bmp!=0 {DeleteObject(bmp);} return}
+  SelectObject(dc,bmp);
+  a.neon_dc=dc; a.neon_bmp=bmp; a.neon_bits=bits as *mut u32; a.neon_w=w; a.neon_h=h;
+ }
+ let px=a.neon_bits;
+ let radius=30.0f32;
+ for y in 0..h {
+  for x in 0..w {
+   let d=x.min(w-1-x).min(y).min(h-1-y) as f32;
+   let al=if d>radius {0} else if d<1.5 {255} else {let k=1.0-d/radius;(k*k*255.0) as u32};
+   // Premultiplied BGRA, neon blue.
+   *px.add((y*w+x) as usize)=(al<<24)|(((255*al)/255)<<16)|(((155*al)/255)<<8)|((61*al)/255);
+  }
+ }
+}
+unsafe fn neon(a:&mut App) {
+ if a.neon==0 {return}
+ let w=GetSystemMetrics(0); let h=GetSystemMetrics(1);
+ neon_render(a,w,h);
+ if a.neon_w==0 {return}
+ let dst=Point::default(); let src=Point::default();
+ let size=Sz {cx:w,cy:h};
+ let blend=Blend {op:0,flags:0,alpha:255,format:1};
+ let screen=GetDC(0);
+ UpdateLayeredWindow(a.neon,screen,&dst,&size,a.neon_dc,&src,0,&blend,2);
+ ReleaseDC(0,screen);
+ ShowWindow(a.neon,4);
+ a.neon_start=Instant::now(); a.neon_active=true;
+ SetTimer(a.neon,7,50,None);
+}
+unsafe fn neon_tick(a:&mut App) {
+ if !a.neon_active {return}
+ let t=a.neon_start.elapsed().as_secs_f32()/NEON_SECS;
+ if t>=1.0 {a.neon_active=false;KillTimer(a.neon,7);ShowWindow(a.neon,0);return}
+ let alpha=(std::f32::consts::PI*t).sin()*255.0;
+ let dst=Point::default(); let src=Point::default();
+ let size=Sz {cx:a.neon_w,cy:a.neon_h};
+ let blend=Blend {op:0,flags:0,alpha:alpha as u8,format:1};
+ let screen=GetDC(0);
+ UpdateLayeredWindow(a.neon,screen,&dst,&size,a.neon_dc,&src,0,&blend,2);
+ ReleaseDC(0,screen);
+}
 unsafe fn tick(a:&mut App,h:H) {
  let mut p=Point::default(); if GetCursorPos(&mut p)==0 {return}
  // Four corners of the primary display, with a small activation zone.
@@ -418,8 +475,8 @@ unsafe fn tick(a:&mut App,h:H) {
    a.fired=true;
    let kind=a.config.actions[i]; let path=a.config.paths[i].clone();
    // Screenshot first, effects after, so the feedback is not inside the capture.
-   if kind==2 {action(a,h,kind,&path);flash(a,i);}
-   else {if kind!=0 {flash(a,i);} action(a,h,kind,&path);}
+   if kind==2 {action(a,h,kind,&path);flash(a,i);neon(a);}
+   else {if kind!=0 {flash(a,i);neon(a);} action(a,h,kind,&path);}
   }
  }
 }
@@ -523,6 +580,13 @@ unsafe extern "system" fn shutter_wnd(h:H,m:u32,w:usize,l:isize)->isize {
   _=>DefWindowProcW(h,m,w,l)
  }
 }
+unsafe extern "system" fn neon_wnd(h:H,m:u32,w:usize,l:isize)->isize {
+ match m {
+  0x0084=>-1, // WM_NCHITTEST: click-through
+  0x0113 if w==7=>{if !APP.is_null() {neon_tick(&mut *APP);} 0},
+  _=>DefWindowProcW(h,m,w,l)
+ }
+}
 pub fn run() {
  unsafe {
  SetProcessDPIAware();
@@ -542,10 +606,14 @@ pub fn run() {
  let shutter_class=wide("CornerPilotShutter");
  let wc5=WndClass {style:0,proc:Some(shutter_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:CreateSolidBrush(0x00FFFFFF),menu:null(),name:shutter_class.as_ptr()};
  if RegisterClassW(&wc5)==0 {return}
+ let neon_class=wide("CornerPilotNeon");
+ let wc6=WndClass {style:0,proc:Some(neon_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:0,menu:null(),name:neon_class.as_ptr()};
+ if RegisterClassW(&wc6)==0 {return}
  let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,startup:0,
   flash:0,flash_dc:0,flash_bits:null_mut(),flash_start:Instant::now(),flash_active:false,flash_corner:0,
   toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),
   shutter:0,shutter_start:Instant::now(),shutter_active:false,shutter_wav:shutter_wav(),
+  neon:0,neon_dc:0,neon_bmp:0,neon_bits:null_mut(),neon_w:0,neon_h:0,neon_start:Instant::now(),neon_active:false,
   active:None,entered:Instant::now(),fired:false,instance:inst});
  APP=&mut *a;
  let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot — Settings").as_ptr(),0x00CF0000 & !0x00040000,0x80000000u32 as i32,0x80000000u32 as i32,635,525,0,0,inst,null_mut());
@@ -554,6 +622,7 @@ pub fn run() {
  a.toast=CreateWindowExW(0x08080088,toast_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,TOAST_W,TOAST_H,0,0,inst,null_mut());
  a.preview=CreateWindowExW(0x08000088,preview_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,PREVIEW_W,PREVIEW_H,0,0,inst,null_mut());
  a.shutter=CreateWindowExW(0x080800A8,shutter_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
+ a.neon=CreateWindowExW(0x080800A8,neon_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
  let screen=GetDC(0);
  let flash_dc=CreateCompatibleDC(screen);
  let mut bits:*mut c_void=null_mut();
