@@ -297,6 +297,7 @@ unsafe fn build(h:H,a:&mut App) {
  control(h,a.instance,"BUTTON","Save settings",0x10000,22,384,130,32,400);
  control(h,a.instance,"STATIC","Minimize this window to keep corners active.",0,165,390,415,22,0);
  a.status=control(h,a.instance,"STATIC","Ready. Settings apply after saving.",0,22,428,565,36,0);
+ control(h,a.instance,"STATIC","Built in Rust by Lorence Laudenio",0x00000001,22,470,565,20,0);
 }
 fn app_name(path:&str)->String {
  let p=path.trim();
@@ -671,7 +672,7 @@ pub fn run() {
   neon:0,neon_dc:0,neon_bmp:0,neon_bits:null_mut(),neon_w:0,neon_h:0,neon_start:Instant::now(),neon_active:false,
   active:None,entered:Instant::now(),fired:false,instance:inst});
  APP=&mut *a;
- let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot — Settings").as_ptr(),0x00CF0000 & !0x00040000,0x80000000u32 as i32,0x80000000u32 as i32,635,525,0,0,inst,null_mut());
+ let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot — Settings").as_ptr(),0x00CF0000 & !0x00040000,0x80000000u32 as i32,0x80000000u32 as i32,635,555,0,0,inst,null_mut());
  if h==0 {APP=null_mut();return}
  a.flash=CreateWindowExW(0x080800A8,flash_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,FLASH,FLASH,0,0,inst,null_mut());
  a.toast=CreateWindowExW(0x08080088,toast_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,TOAST_W,TOAST_H,0,0,inst,null_mut());
