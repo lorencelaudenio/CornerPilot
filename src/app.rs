@@ -63,6 +63,7 @@ struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
  fn StretchDIBits(dc:H,x:i32,y:i32,w:i32,h:i32,sx:i32,sy:i32,sw:i32,sh:i32,bits:*const c_void,info:*const Bmi,usage:u32,rop:u32)->i32;
  fn CreateDIBSection(dc:H,info:*const Bmi,usage:u32,bits:*mut *mut c_void,section:H,offset:u32)->H;
  fn CreateSolidBrush(color:u32)->H;
+ fn CreateFontW(h:i32,w:i32,esc:i32,orient:i32,weight:i32,italic:u32,underline:u32,strike:u32,charset:u32,outp:u32,clipp:u32,quality:u32,pitch:u32,face:*const W)->H;
  fn GetStockObject(i:i32)->H;
  fn SetBkMode(dc:H,mode:i32)->i32;
 }
@@ -230,7 +231,7 @@ fn screenshot()->Result<Shot,String> {
 struct App {
  config:Config, combos:[H;4], paths:[H;4], dwell:H, status:H, startup:H,
  flash:H, flash_dc:H, flash_bits:*mut u32, flash_start:Instant, flash_active:bool, flash_corner:usize,
- toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String,
+ toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String, font:H,
  shutter:H, shutter_start:Instant, shutter_active:bool, shutter_wav:Vec<u8>,
  neon:H, neon_dc:H, neon_bmp:H, neon_bits:*mut u32, neon_w:i32, neon_h:i32, neon_start:Instant, neon_active:bool,
  active:Option<usize>, entered:Instant, fired:bool, instance:H
@@ -268,7 +269,9 @@ unsafe fn build(h:H,a:&mut App) {
 }
 fn app_name(path:&str)->String {
  let p=path.trim();
- PathBuf::from(p).file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||p.to_string())
+ let stem=PathBuf::from(p).file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||p.to_string());
+ let mut chars=stem.chars();
+ match chars.next() {Some(f)=>f.to_uppercase().chain(chars).collect(),None=>String::new()}
 }
 unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
  match kind {
@@ -281,7 +284,7 @@ unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
   }
   2=>{
    match screenshot() {
-   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);toast(a,"Screenshot saved");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));},
+   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);toast(a,"Took a screenshot");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));},
    Err(e)=>{toast(a,"Screenshot failed");label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
   }}
   3=>{
@@ -337,8 +340,8 @@ unsafe fn flash(a:&mut App,i:usize) {
  ShowWindow(a.flash,4);
  SetTimer(a.flash,3,16,None);
 }
-const TOAST_W:i32=380;
-const TOAST_H:i32=64;
+const TOAST_W:i32=720;
+const TOAST_H:i32=120;
 const PREVIEW_W:i32=280;
 const PREVIEW_H:i32=240;
 unsafe fn toast(a:&App,text:&str) {
@@ -532,11 +535,11 @@ unsafe extern "system" fn toast_wnd(h:H,m:u32,w:usize,l:isize)->isize {
    let dc=BeginPaint(h,&mut ps);
    let mut buf=[0u16;128];
    let n=GetWindowTextW(h,buf.as_mut_ptr(),128);
-   let font=SelectObject(dc,GetStockObject(17)); // DEFAULT_GUI_FONT
+   let font=SelectObject(dc,if APP.is_null() {GetStockObject(17)} else {(*APP).font}); // DEFAULT_GUI_FONT fallback
    SetBkMode(dc,1); // TRANSPARENT
    SetTextColor(dc,0x00FFFFFF);
    let mut r=ps.rect;
-   DrawTextW(dc,buf.as_ptr(),n,&mut r,0x00000001|0x00000004|0x00000020); // CENTER | VCENTER | SINGLELINE
+   DrawTextW(dc,buf.as_ptr(),n,&mut r,0x00000001|0x00000004|0x00000020|0x00008000); // CENTER | VCENTER | SINGLELINE | END_ELLIPSIS
    SelectObject(dc,font);
    EndPaint(h,&ps); 0
   },
@@ -625,7 +628,7 @@ pub fn run() {
  if RegisterClassW(&wc6)==0 {return}
  let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,startup:0,
   flash:0,flash_dc:0,flash_bits:null_mut(),flash_start:Instant::now(),flash_active:false,flash_corner:0,
-  toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),
+  toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),font:0,
   shutter:0,shutter_start:Instant::now(),shutter_active:false,shutter_wav:shutter_wav(),
   neon:0,neon_dc:0,neon_bmp:0,neon_bits:null_mut(),neon_w:0,neon_h:0,neon_start:Instant::now(),neon_active:false,
   active:None,entered:Instant::now(),fired:false,instance:inst});
@@ -639,6 +642,7 @@ pub fn run() {
  control(a.preview,inst,"BUTTON","Discard",0,146,PREVIEW_H-36,118,28,601);
  a.shutter=CreateWindowExW(0x080800A8,shutter_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
  a.neon=CreateWindowExW(0x080800A8,neon_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
+ a.font=CreateFontW(-36,0,0,0,600,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
  let screen=GetDC(0);
  let flash_dc=CreateCompatibleDC(screen);
  let mut bits:*mut c_void=null_mut();
