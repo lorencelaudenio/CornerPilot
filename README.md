@@ -1,5 +1,7 @@
 # Corner Pilot
 
+![Corner Pilot](docs/banner.svg)
+
 A native Windows desktop app written in Rust. Rest the pointer in a corner of the primary display to trigger its configured action.
 
 ## Build and run
@@ -24,3 +26,7 @@ Screenshots capture only the display under the pointer, so a multi-monitor setup
 ## Scope
 
 Corner detection uses a 5-pixel zone at each corner of the primary display. Other displays can still be captured when the pointer is on them. Application paths are launched without command-line arguments.
+
+## License
+
+MIT, see LICENSE.

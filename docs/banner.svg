@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320">
+  <defs>
+    <radialGradient id="glow" cx="0" cy="0" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3D9BFF" stop-opacity="0.9"/>
+      <stop offset="0.45" stop-color="#1E6FD9" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#0B2A52" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="320" fill="#0E1116"/>
+  <rect width="1280" height="320" fill="url(#glow)"/>
+  <text x="64" y="168" font-family="Segoe UI, Arial, sans-serif" font-size="64" font-weight="600" fill="#F5F7FA">Corner Pilot</text>
+  <text x="64" y="212" font-family="Segoe UI, Arial, sans-serif" font-size="24" fill="#9FB0C3">Rest the pointer in a corner. Launch an app, grab a screenshot, open the menu.</text>
+  <text x="64" y="252" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#5E7186">Rust · Win32 · No dependencies · Windows 10/11</text>
+</svg>
