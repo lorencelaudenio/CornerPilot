@@ -2,6 +2,8 @@
 
 ![Corner Pilot](docs/banner.svg)
 
+![Settings window](docs/settings.png)
+
 A native Windows desktop app written in Rust. Rest the pointer in a corner of the primary display to trigger its configured action.
 
 ## Build and run

@@ -57,6 +57,7 @@ struct OpenFileName {
  fn SetForegroundWindow(h:H)->i32;
  fn SetWindowPos(h:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn InvalidateRect(h:H,r:*const Rect,erase:i32)->i32;
+ fn AdjustWindowRect(r:*mut Rect,style:u32,menu:i32)->i32;
  fn GetWindowTextW(h:H,s:*mut W,n:i32)->i32;
  fn BeginPaint(h:H,ps:*mut Paint)->H; fn EndPaint(h:H,ps:*const Paint)->i32;
  fn DrawTextW(dc:H,s:*const W,n:i32,r:*mut Rect,fmt:u32)->i32;
@@ -73,6 +74,10 @@ struct OpenFileName {
  fn StretchDIBits(dc:H,x:i32,y:i32,w:i32,h:i32,sx:i32,sy:i32,sw:i32,sh:i32,bits:*const c_void,info:*const Bmi,usage:u32,rop:u32)->i32;
  fn CreateDIBSection(dc:H,info:*const Bmi,usage:u32,bits:*mut *mut c_void,section:H,offset:u32)->H;
  fn CreateSolidBrush(color:u32)->H;
+ fn CreatePen(style:i32,width:i32,color:u32)->H;
+ fn RoundRect(dc:H,l:i32,t:i32,r:i32,b:i32,w:i32,h:i32)->i32;
+ fn Ellipse(dc:H,l:i32,t:i32,r:i32,b:i32)->i32;
+ fn SetBkColor(dc:H,color:u32)->u32;
  fn CreateFontW(h:i32,w:i32,esc:i32,orient:i32,weight:i32,italic:u32,underline:u32,strike:u32,charset:u32,outp:u32,clipp:u32,quality:u32,pitch:u32,face:*const W)->H;
  fn GetStockObject(i:i32)->H;
  fn SetBkMode(dc:H,mode:i32)->i32;
@@ -88,6 +93,7 @@ struct OpenFileName {
  fn RegQueryValueExW(key:H,name:*const W,reserved:*mut u32,kind:*mut u32,data:*mut u8,len:*mut u32)->i32;
  fn RegCloseKey(key:H)->i32;
 }
+#[link(name="dwmapi")] extern "system" { fn DwmSetWindowAttribute(h:H,attr:u32,value:*const c_void,size:u32)->i32; }
 
 fn wide(s:&str)->Vec<W> { s.encode_utf16().chain(Some(0)).collect() }
 const CHILD:u32=0x40000000|0x10000000;
@@ -239,8 +245,24 @@ fn screenshot()->Result<Shot,String> {
  Ok(Shot {path,w,h,pixels:data})
  }
 }
+const CW:i32=720;
+const CH:i32=700;
+const MX:i32=32;
+const ROW_W:i32=CW-2*MX;
+const ROW_TOP:i32=104;
+const ROW_H:i32=104;
+fn row_rect(i:usize)->Rect { let y=ROW_TOP+i as i32*(ROW_H+8); Rect {left:MX,top:y,right:MX+ROW_W,bottom:y+ROW_H} }
+fn dropdown_rect(i:usize)->Rect { let r=row_rect(i); Rect {left:r.right-206,top:r.top+12,right:r.right-16,bottom:r.top+46} }
+fn edit_rect(i:usize)->Rect { let r=row_rect(i); Rect {left:MX+80,top:r.top+66,right:r.right-80,bottom:r.top+92} }
+fn browse_rect(i:usize)->Rect { let r=row_rect(i); Rect {left:r.right-76,top:r.top+66,right:r.right-16,bottom:r.top+92} }
+fn dwell_rect()->Rect { Rect {left:MX+100,top:556,right:MX+170,bottom:582} }
+fn toggle_rect()->Rect { Rect {left:MX+ROW_W-44,top:554,right:MX+ROW_W,bottom:578} }
+fn save_rect()->Rect { Rect {left:CW-MX-170,top:612,right:CW-MX,bottom:652} }
+fn inside(r:Rect,x:i32,y:i32)->bool { x>=r.left && x<r.right && y>=r.top && y<r.bottom }
 struct App {
- config:Config, combos:[H;4], paths:[H;4], dwell:H, status:H, startup:H,
+ config:Config, paths:[H;4], dwell:H, wnd:H, startup_on:bool, status_msg:String,
+ font_title:H, font_text:H, font_small:H, font_btn:H, edit_brush:H,
+ bg_dc:H, bg_bits:*mut u32,
  flash:H, flash_dc:H, flash_bits:*mut u32, flash_start:Instant, flash_active:bool, flash_corner:usize,
  toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String, font:H,
  shutter:H, shutter_start:Instant, shutter_active:bool, shutter_wav:Vec<u8>,
@@ -248,7 +270,7 @@ struct App {
  active:Option<usize>, entered:Instant, fired:bool, instance:H
 }
 static mut APP:*mut App=null_mut();
-unsafe fn label(h:H,s:&str) {SetWindowTextW(h,wide(s).as_ptr());}
+unsafe fn set_status(a:&mut App,s:&str) {a.status_msg=s.into();if a.wnd!=0 {InvalidateRect(a.wnd,null(),1);}}
 unsafe fn control(parent:H,inst:H,cls:&str,txt:&str,style:u32,x:i32,y:i32,w:i32,h:i32,id:H)->H {
  CreateWindowExW(0,wide(cls).as_ptr(),wide(txt).as_ptr(),CHILD|style,x,y,w,h,parent,id,inst,null_mut())
 }
@@ -276,28 +298,108 @@ unsafe fn browse_exe(owner:H)->Option<String> {
  let len=buf.iter().position(|&c|c==0).unwrap_or(buf.len());
  Some(String::from_utf16_lossy(&buf[..len]))
 }
+unsafe fn sync_edits(a:&App) {
+ for i in 0..4 {ShowWindow(a.paths[i],if a.config.actions[i]==1 {5} else {0});}
+}
+unsafe fn fill_round(dc:H,color:u32,r:Rect,radius:i32) {
+ let b=CreateSolidBrush(color);
+ let ob=SelectObject(dc,b);
+ let op=SelectObject(dc,GetStockObject(8)); // NULL_PEN
+ RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
+ SelectObject(dc,op); SelectObject(dc,ob); DeleteObject(b);
+}
+unsafe fn stroke_round(dc:H,color:u32,width:i32,r:Rect,radius:i32) {
+ let p=CreatePen(0,width,color);
+ let op=SelectObject(dc,p);
+ let ob=SelectObject(dc,GetStockObject(5)); // NULL_BRUSH
+ RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
+ SelectObject(dc,ob); SelectObject(dc,op); DeleteObject(p);
+}
+unsafe fn fill_ellipse(dc:H,color:u32,r:Rect) {
+ let b=CreateSolidBrush(color);
+ let ob=SelectObject(dc,b);
+ let op=SelectObject(dc,GetStockObject(8));
+ Ellipse(dc,r.left,r.top,r.right,r.bottom);
+ SelectObject(dc,op); SelectObject(dc,ob); DeleteObject(b);
+}
+unsafe fn draw_text(dc:H,font:H,color:u32,s:&str,r:Rect,fmt:u32) {
+ let of=SelectObject(dc,font);
+ SetTextColor(dc,color); SetBkMode(dc,1);
+ let mut rr=r; let t=wide(s);
+ DrawTextW(dc,t.as_ptr(),(t.len()-1) as i32,&mut rr,fmt);
+ SelectObject(dc,of);
+}
 unsafe fn build(h:H,a:&mut App) {
- control(h,a.instance,"STATIC","CORNER PILOT",0,22,16,500,24,0);
- control(h,a.instance,"STATIC","Choose what happens when the pointer rests in each corner.",0,22,43,570,24,0);
- control(h,a.instance,"STATIC","Corner / action",0,22,76,210,20,0);
- control(h,a.instance,"STATIC","Application path or command name",0,260,76,330,20,0);
  for i in 0..4 {
-  let y=103+i as i32*58;
-  control(h,a.instance,"STATIC",NAMES[i],0,22,y+4,95,22,0);
-  let cb=control(h,a.instance,"COMBOBOX","",0x0003|0x00200000,112,y,143,180,100+i as H);
-  for s in ACTIONS {SendMessageW(cb,0x0143,0,wide(s).as_ptr() as isize);}
-  SendMessageW(cb,0x014E,a.config.actions[i],0); a.combos[i]=cb;
-  a.paths[i]=CreateWindowExW(0x200,wide("EDIT").as_ptr(),wide(&a.config.paths[i]).as_ptr(),CHILD|0x00800000|0x0080,265,y,285,26,h,200+i as H,a.instance,null_mut());
-  control(h,a.instance,"BUTTON","Browse",0,555,y,55,26,700+i as H);
+  let r=edit_rect(i);
+  a.paths[i]=CreateWindowExW(0,wide("EDIT").as_ptr(),wide(&a.config.paths[i]).as_ptr(),CHILD|0x0080,r.left,r.top,r.right-r.left,r.bottom-r.top,h,200+i as H,a.instance,null_mut());
+  SendMessageW(a.paths[i],0x0030,a.font_text as usize,1); // WM_SETFONT
  }
- control(h,a.instance,"STATIC","Hold time (milliseconds)",0,22,344,190,22,0);
- a.dwell=CreateWindowExW(0x200,wide("EDIT").as_ptr(),wide(&a.config.dwell.to_string()).as_ptr(),CHILD|0x0080|0x2000,218,340,82,26,h,300,a.instance,null_mut());
- a.startup=control(h,a.instance,"BUTTON","Run at Windows startup",0x00000003,330,342,270,26,500);
- SendMessageW(a.startup,0x00F1,if startup_enabled() {1} else {0},0); // BM_SETCHECK
- control(h,a.instance,"BUTTON","Save settings",0x10000,22,384,130,32,400);
- control(h,a.instance,"STATIC","Minimize this window to keep corners active.",0,165,390,415,22,0);
- a.status=control(h,a.instance,"STATIC","Ready. Settings apply after saving.",0,22,428,565,36,0);
- control(h,a.instance,"STATIC","Built in Rust by Lorence Laudenio",0x00000001,22,470,565,20,0);
+ let d=dwell_rect();
+ a.dwell=CreateWindowExW(0,wide("EDIT").as_ptr(),wide(&a.config.dwell.to_string()).as_ptr(),CHILD|0x2000,d.left,d.top,d.right-d.left,d.bottom-d.top,h,300,a.instance,null_mut());
+ SendMessageW(a.dwell,0x0030,a.font_text as usize,1);
+ sync_edits(a);
+}
+unsafe fn paint(a:&App,dc:H) {
+ if a.bg_dc!=0 {BitBlt(dc,0,0,CW,CH,a.bg_dc,0,0,0x00CC0020);}
+ // Neon frame, three strokes: glow, mid, core.
+ stroke_round(dc,0x00522A0B,10,Rect {left:7,top:7,right:CW-7,bottom:CH-7},28);
+ stroke_round(dc,0x00D96F1E,2,Rect {left:10,top:10,right:CW-10,bottom:CH-10},26);
+ stroke_round(dc,0x00FFC45C,1,Rect {left:12,top:12,right:CW-12,bottom:CH-12},24);
+ draw_text(dc,a.font_title,0x00F3EDE6,"CORNER PILOT",Rect {left:MX,top:22,right:MX+400,bottom:54},0x20);
+ draw_text(dc,a.font_small,0x00998A7D,"Rest the pointer in a corner to trigger its action.",Rect {left:MX,top:58,right:MX+520,bottom:80},0x20);
+ for i in 0..4 {
+  let r=row_rect(i);
+  fill_round(dc,0x00231A14,r,16);
+  stroke_round(dc,0x0037291F,1,r,16);
+  // Corner glyph: outlined square with a filled blue square in that corner.
+  let g=Rect {left:r.left+20,top:r.top+20,right:r.left+64,bottom:r.top+64};
+  stroke_round(dc,0x0046352B,2,g,10);
+  let sq=14;
+  let bx=if i%2==0 {g.left+5} else {g.right-5-sq};
+  let by=if i<2 {g.top+5} else {g.bottom-5-sq};
+  fill_round(dc,0x00FF9B3D,Rect {left:bx,top:by,right:bx+sq,bottom:by+sq},4);
+  draw_text(dc,a.font_text,0x00F3EDE6,NAMES[i],Rect {left:r.left+80,top:r.top+10,right:r.left+460,bottom:r.top+32},0x20);
+  draw_text(dc,a.font_small,0x00998A7D,ACTIONS[a.config.actions[i]],Rect {left:r.left+80,top:r.top+34,right:r.left+460,bottom:r.top+56},0x20);
+  let d=dropdown_rect(i);
+  fill_round(dc,0x0030221A,d,10);
+  stroke_round(dc,0x0046362A,1,d,10);
+  draw_text(dc,a.font_small,0x00F3EDE6,ACTIONS[a.config.actions[i]],Rect {left:d.left+12,top:d.top,right:d.right-26,bottom:d.bottom},0x24);
+  draw_text(dc,a.font_small,0x00998A7D,"\u{25BE}",Rect {left:d.right-22,top:d.top,right:d.right-8,bottom:d.bottom},0x24);
+  if a.config.actions[i]==1 {
+   let b=browse_rect(i);
+   fill_round(dc,0x0030221A,b,8);
+   stroke_round(dc,0x0046362A,1,b,8);
+   draw_text(dc,a.font_small,0x00F3EDE6,"Browse",b,0x25);
+  }
+ }
+ draw_text(dc,a.font_text,0x00F3EDE6,"Hold time",Rect {left:MX,top:556,right:MX+92,bottom:582},0x24);
+ draw_text(dc,a.font_small,0x00998A7D,"ms",Rect {left:MX+174,top:556,right:MX+200,bottom:582},0x24);
+ draw_text(dc,a.font_small,0x00F3EDE6,"Run at Windows startup",Rect {left:MX+ROW_W-44-12-260,top:554,right:MX+ROW_W-56,bottom:578},0x26);
+ let t=toggle_rect();
+ fill_round(dc,if a.startup_on {0x00FF9B3D} else {0x0046362A},t,12);
+ let knob=if a.startup_on {Rect {left:t.right-26,top:t.top+4,right:t.right-6,bottom:t.bottom-4}} else {Rect {left:t.left+6,top:t.top+4,right:t.left+26,bottom:t.bottom-4}};
+ fill_ellipse(dc,0x00FFFFFF,knob);
+ let s=save_rect();
+ fill_round(dc,0x00FF9B3D,s,12);
+ draw_text(dc,a.font_btn,0x00FFFFFF,"Save settings",s,0x25);
+ draw_text(dc,a.font_small,0x00998A7D,&a.status_msg,Rect {left:MX,top:616,right:s.left-12,bottom:644},0x24);
+ draw_text(dc,a.font_small,0x0086715E,"Built in Rust by Lorence Laudenio",Rect {left:MX,top:664,right:CW-MX,bottom:688},0x21);
+}
+unsafe fn render_bg(a:&mut App) {
+ let px=a.bg_bits; if px.is_null() {return}
+ // Dark base with a blue glow from the top-left corner.
+ for y in 0..CH {
+  for x in 0..CW {
+   let d=((x*x+y*y) as f32).sqrt();
+   let t=(1.0-d/780.0).max(0.0);
+   let k=t*t*0.75;
+   let r=(14.0+(61.0-14.0)*k) as u32;
+   let g=(17.0+(155.0-17.0)*k) as u32;
+   let b=(22.0+(255.0-22.0)*k) as u32;
+   *px.add((y*CW+x) as usize)=(0xFF<<24)|(r<<16)|(g<<8)|b; // BGRA in memory: A<<24 | R<<16 | G<<8 | B
+  }
+ }
 }
 fn app_name(path:&str)->String {
  let p=path.trim();
@@ -307,17 +409,17 @@ fn app_name(path:&str)->String {
 }
 unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
  match kind {
-  1=>{if path.trim().is_empty() {label(a.status,"Enter an application path first.");return}
+  1=>{if path.trim().is_empty() {set_status(a,"Enter an application path first.");return}
    toast(a,&format!("Opening {}",app_name(path)));
    match std::process::Command::new(path.trim()).spawn() {
-    Ok(_)=>label(a.status,"Application launched."),
-    Err(e)=>label(a.status,&format!("Could not launch: {e}"))
+    Ok(_)=>set_status(a,"Application launched."),
+    Err(e)=>set_status(a,&format!("Could not launch: {e}"))
    }
   }
   2=>{
    match screenshot() {
-   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);preview_show(a);toast(a,"Took a screenshot");label(a.status,&format!("Saved {}",s.path.display()));},
-   Err(e)=>{toast(a,"Screenshot failed");label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
+   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);preview_show(a);toast(a,"Took a screenshot");set_status(a,&format!("Saved {}",s.path.display()));},
+   Err(e)=>{toast(a,"Screenshot failed");set_status(a,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
   }}
   3=>{
    toast(a,"Opening action menu");
@@ -350,8 +452,8 @@ unsafe fn render_flash(a:&mut App) {
    let dx=(x-FLASH/2) as f32; let dy=(y-FLASH/2) as f32;
    let d2=dx*dx+dy*dy;
    let al=if d2>=r2 {0} else {let k=1.0-(d2/r2).sqrt();(gain*k*k) as u32};
-   // Premultiplied BGRA for a blue glow (COLORREF 0x00D77800).
-   *px.add((y*FLASH+x) as usize)=(al<<24)|(((215*al)/255)<<16)|(((120*al)/255)<<8);
+   // Premultiplied BGRA for a blue glow (COLORREF 0x00D77800): R=0, G=120, B=215.
+   *px.add((y*FLASH+x) as usize)=(al<<24)|(((120*al)/255)<<8)|((215*al)/255);
   }
  }
  let mut dst=Point {x:-FLASH/2,y:-FLASH/2};
@@ -466,8 +568,8 @@ unsafe fn neon_render(a:&mut App,w:i32,h:i32) {
   for x in 0..w {
    let d=x.min(w-1-x).min(y).min(h-1-y) as f32;
    let al=if d>radius {0} else if d<1.5 {255} else {let k=1.0-d/radius;(k*k*255.0) as u32};
-   // Premultiplied BGRA, neon blue.
-   *px.add((y*w+x) as usize)=(al<<24)|(((255*al)/255)<<16)|(((155*al)/255)<<8)|((61*al)/255);
+   // Premultiplied BGRA, neon blue: R=61, G=155, B=255.
+   *px.add((y*w+x) as usize)=(al<<24)|(((61*al)/255)<<16)|(((155*al)/255)<<8)|((255*al)/255);
   }
  }
 }
@@ -520,33 +622,70 @@ unsafe fn tick(a:&mut App,h:H) {
 unsafe fn save_ui(a:&mut App) {
  let mut c=a.config.clone();
  let dwell=edit_text(a.dwell).trim().parse::<u32>().ok();
- if let Some(d)=dwell {if !(100..=5000).contains(&d) {label(a.status,"Hold time must be between 100 and 5000 ms.");return} c.dwell=d;}
- else {label(a.status,"Enter a valid hold time in milliseconds.");return}
+ if let Some(d)=dwell {if !(100..=5000).contains(&d) {set_status(a,"Hold time must be between 100 and 5000 ms.");return} c.dwell=d;}
+ else {set_status(a,"Enter a valid hold time in milliseconds.");return}
  for i in 0..4 {
-  c.actions[i]=SendMessageW(a.combos[i],0x0147,0,0).clamp(0,3) as usize;
   c.paths[i]=edit_text(a.paths[i]);
-  if c.actions[i]==1 && c.paths[i].trim().is_empty() {label(a.status,&format!("Enter an application for {}.",NAMES[i]));return}
+  if c.actions[i]==1 && c.paths[i].trim().is_empty() {set_status(a,&format!("Enter an application for {}.",NAMES[i]));return}
  }
  match save(&c) {
   Ok(())=>{a.config=c;a.active=None;a.fired=true;
-   let want=SendMessageW(a.startup,0x00F0,0,0)==1; // BM_GETCHECK
-   match set_startup(want) {
-    Ok(())=>label(a.status,"Settings saved. Corners are active."),
-    Err(e)=>label(a.status,&format!("Settings saved, but the startup setting failed: {e}"))
+   match set_startup(a.startup_on) {
+    Ok(())=>set_status(a,"Settings saved. Corners are active."),
+    Err(e)=>set_status(a,&format!("Settings saved, but the startup setting failed: {e}"))
    }
   },
-  Err(e)=>label(a.status,&format!("Could not save settings: {e}"))
+  Err(e)=>set_status(a,&format!("Could not save settings: {e}"))
+ }
+}
+unsafe fn corner_menu(a:&mut App,h:H,i:usize) {
+ let p={let mut p=Point::default();GetCursorPos(&mut p);p};
+ let menu=CreatePopupMenu();
+ if menu==0 {return}
+ for (n,s) in ACTIONS.iter().enumerate() {
+  AppendMenuW(menu,if a.config.actions[i]==n {0x8} else {0},n+1,wide(s).as_ptr()); // MF_CHECKED
+ }
+ SetForegroundWindow(h);
+ let choice=TrackPopupMenu(menu,0x0100|0x0080,p.x,p.y,0,h,null());
+ DestroyMenu(menu);
+ if choice>0 {
+  a.config.actions[i]=choice as usize-1;
+  sync_edits(a);
+  InvalidateRect(h,null(),1);
  }
 }
 unsafe extern "system" fn wnd(h:H,m:u32,w:usize,l:isize)->isize {
  if APP.is_null() {return DefWindowProcW(h,m,w,l)}
  // Popup menus can dispatch messages recursively. Ignore timer ticks during menu interaction.
  match m {
-  0x0001=>{build(h,&mut *APP);SetTimer(h,1,50,None);0},
-  0x0111 if w & 0xffff == 400=>{save_ui(&mut *APP);0},
-  0x0111 if (700..704).contains(&(w & 0xffff))=>{
-   let i=(w & 0xffff)-700;
-   if let Some(p)=browse_exe(h) {SetWindowTextW((*APP).paths[i],wide(&p).as_ptr());}
+  0x0001=>{(*APP).wnd=h;build(h,&mut *APP);SetTimer(h,1,50,None);0},
+  0x000F=>{
+   let mut ps:Paint=std::mem::zeroed();
+   let dc=BeginPaint(h,&mut ps);
+   paint(&*APP,dc);
+   EndPaint(h,&ps); 0
+  },
+  0x0014=>1, // WM_ERASEBKGND: the paint handler covers the client area
+  0x0133=>{ // WM_CTLCOLOREDIT
+   let dc=w as H;
+   SetTextColor(dc,0x00F3EDE6);
+   SetBkColor(dc,0x00201810);
+   (*APP).edit_brush
+  },
+  0x0201=>{ // WM_LBUTTONDOWN
+   let x=(l & 0xffff) as i16 as i32; let y=((l>>16) & 0xffff) as i16 as i32;
+   let a=&mut *APP;
+   if inside(save_rect(),x,y) {save_ui(a);}
+   else if inside(toggle_rect(),x,y) {a.startup_on=!a.startup_on;InvalidateRect(h,null(),1);}
+   else {
+    for i in 0..4 {
+     if inside(dropdown_rect(i),x,y) {corner_menu(a,h,i);break}
+     if a.config.actions[i]==1 && inside(browse_rect(i),x,y) {
+      if let Some(p)=browse_exe(h) {SetWindowTextW(a.paths[i],wide(&p).as_ptr());}
+      break
+     }
+    }
+   }
    0
   },
   0x0113 if w==1=>{
@@ -648,7 +787,7 @@ pub fn run() {
  SetProcessDPIAware();
  let inst=GetModuleHandleW(null());
  let class=wide("CornerPilotWindow");
- let wc=WndClass {style:3,proc:Some(wnd),extra:0,wndextra:0,instance:inst,icon:LoadIconW(inst,1usize as *const W),cursor:LoadCursorW(0,32512usize as *const W),brush:6,menu:null(),name:class.as_ptr()};
+ let wc=WndClass {style:3,proc:Some(wnd),extra:0,wndextra:0,instance:inst,icon:LoadIconW(inst,1usize as *const W),cursor:LoadCursorW(0,32512usize as *const W),brush:0,menu:null(),name:class.as_ptr()};
  if RegisterClassW(&wc)==0 {return}
  let flash_class=wide("CornerPilotFlash");
  let wc2=WndClass {style:0,proc:Some(flash_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:0,menu:null(),name:flash_class.as_ptr()};
@@ -665,15 +804,36 @@ pub fn run() {
  let neon_class=wide("CornerPilotNeon");
  let wc6=WndClass {style:0,proc:Some(neon_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:0,menu:null(),name:neon_class.as_ptr()};
  if RegisterClassW(&wc6)==0 {return}
- let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,startup:0,
+ let mut a=Box::new(App {config:load(),paths:[0;4],dwell:0,wnd:0,startup_on:startup_enabled(),status_msg:String::from("Ready. Settings apply after saving."),
+  font_title:0,font_text:0,font_small:0,font_btn:0,edit_brush:0,bg_dc:0,bg_bits:null_mut(),
   flash:0,flash_dc:0,flash_bits:null_mut(),flash_start:Instant::now(),flash_active:false,flash_corner:0,
   toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),font:0,
   shutter:0,shutter_start:Instant::now(),shutter_active:false,shutter_wav:shutter_wav(),
   neon:0,neon_dc:0,neon_bmp:0,neon_bits:null_mut(),neon_w:0,neon_h:0,neon_start:Instant::now(),neon_active:false,
   active:None,entered:Instant::now(),fired:false,instance:inst});
  APP=&mut *a;
- let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot — Settings").as_ptr(),0x00CF0000 & !0x00040000,0x80000000u32 as i32,0x80000000u32 as i32,635,555,0,0,inst,null_mut());
+ a.font_title=CreateFontW(-30,0,0,0,700,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+ a.font_text=CreateFontW(-16,0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+ a.font_small=CreateFontW(-14,0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+ a.font_btn=CreateFontW(-16,0,0,0,600,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+ a.font=CreateFontW(-36,0,0,0,600,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+ a.edit_brush=CreateSolidBrush(0x00201810);
+ {
+  let screen=GetDC(0);
+  let bg_dc=CreateCompatibleDC(screen);
+  let mut bits:*mut c_void=null_mut();
+  let info=Bmi {header:BmiHeader {size:40,width:CW,height:-CH,planes:1,bits:32,compression:0,image_size:(CW*CH*4) as u32,x:0,y:0,used:0,important:0}, colors:[0]};
+  let bg_bmp=CreateDIBSection(screen,&info,0,&mut bits,0,0);
+  ReleaseDC(0,screen);
+  if bg_dc!=0 && bg_bmp!=0 {SelectObject(bg_dc,bg_bmp);a.bg_dc=bg_dc;a.bg_bits=bits as *mut u32;render_bg(&mut *a);}
+ }
+ let style=0x00CA0000u32;
+ let mut wr=Rect {left:0,top:0,right:CW,bottom:CH};
+ AdjustWindowRect(&mut wr,style,0);
+ let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot").as_ptr(),style,0x80000000u32 as i32,0x80000000u32 as i32,wr.right-wr.left,wr.bottom-wr.top,0,0,inst,null_mut());
  if h==0 {APP=null_mut();return}
+ let dark:i32=1;
+ if DwmSetWindowAttribute(h,20,&dark as *const i32 as *const c_void,4)!=0 {DwmSetWindowAttribute(h,19,&dark as *const i32 as *const c_void,4);}
  a.flash=CreateWindowExW(0x080800A8,flash_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,FLASH,FLASH,0,0,inst,null_mut());
  a.toast=CreateWindowExW(0x08080088,toast_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,TOAST_W,TOAST_H,0,0,inst,null_mut());
  a.preview=CreateWindowExW(0x08000088,preview_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,PREVIEW_W,PREVIEW_H,0,0,inst,null_mut());
@@ -681,7 +841,6 @@ pub fn run() {
  control(a.preview,inst,"BUTTON","Discard",0,146,PREVIEW_H-36,118,28,601);
  a.shutter=CreateWindowExW(0x080800A8,shutter_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
  a.neon=CreateWindowExW(0x080800A8,neon_class.as_ptr(),wide("").as_ptr(),0x80000000,0,0,0,0,0,0,inst,null_mut());
- a.font=CreateFontW(-36,0,0,0,600,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
  let screen=GetDC(0);
  let flash_dc=CreateCompatibleDC(screen);
  let mut bits:*mut c_void=null_mut();
