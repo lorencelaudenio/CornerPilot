@@ -69,6 +69,13 @@ struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
 #[link(name="kernel32")] extern "system" { fn GetModuleHandleW(name:*const W)->H; }
 #[link(name="shell32")] extern "system" { fn ShellExecuteW(h:H,op:*const W,file:*const W,params:*const W,dir:*const W,show:i32)->H; }
 #[link(name="winmm")] extern "system" { fn PlaySoundW(sound:*const W,module:H,flags:u32)->i32; }
+#[link(name="advapi32")] extern "system" {
+ fn RegOpenKeyExW(key:H,sub:*const W,opt:u32,access:u32,out:*mut H)->i32;
+ fn RegSetValueExW(key:H,name:*const W,reserved:u32,kind:u32,data:*const u8,len:u32)->i32;
+ fn RegDeleteValueW(key:H,name:*const W)->i32;
+ fn RegQueryValueExW(key:H,name:*const W,reserved:*mut u32,kind:*mut u32,data:*mut u8,len:*mut u32)->i32;
+ fn RegCloseKey(key:H)->i32;
+}
 
 fn wide(s:&str)->Vec<W> { s.encode_utf16().chain(Some(0)).collect() }
 const CHILD:u32=0x40000000|0x10000000;
@@ -103,6 +110,40 @@ fn save(c:&Config)->std::io::Result<()> {
  let mut s=format!("{}\n",c.dwell);
  for i in 0..4 {s.push_str(&format!("{}\n{}\n",c.actions[i],hex(&c.paths[i])));}
  fs::write(base().join("settings.txt"),s)
+}
+const HKCU:H=0x80000001u32 as i32 as isize;
+const RUN_KEY:&str="Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_NAME:&str="CornerPilot";
+fn startup_command()->String {
+ let exe=std::env::current_exe().unwrap_or_default();
+ format!("\"{}\"",exe.display())
+}
+fn startup_enabled()->bool {
+ unsafe {
+  let mut key:H=0;
+  if RegOpenKeyExW(HKCU,wide(RUN_KEY).as_ptr(),0,0x0001,&mut key)!=0 {return false}
+  let mut len:u32=0;
+  let ok=RegQueryValueExW(key,wide(RUN_NAME).as_ptr(),null_mut(),null_mut(),null_mut(),&mut len)==0;
+  RegCloseKey(key);
+  ok
+ }
+}
+fn set_startup(on:bool)->Result<(),String> {
+ unsafe {
+  let mut key:H=0;
+  let rc=RegOpenKeyExW(HKCU,wide(RUN_KEY).as_ptr(),0,0x0002,&mut key);
+  if rc!=0 {return Err(format!("cannot open startup registry key (error {rc})"))}
+  let name=wide(RUN_NAME);
+  let rc=if on {
+   let cmd=wide(&startup_command());
+   RegSetValueExW(key,name.as_ptr(),0,1,cmd.as_ptr() as *const u8,(cmd.len()*2) as u32) // REG_SZ
+  } else {
+   let rc=RegDeleteValueW(key,name.as_ptr());
+   if rc==2 {0} else {rc} // ERROR_FILE_NOT_FOUND means already off
+  };
+  RegCloseKey(key);
+  if rc!=0 {Err(format!("registry update failed (error {rc})"))} else {Ok(())}
+ }
 }
 fn crc32(parts:&[&[u8]])->u32 {
  let mut c=0xFFFFFFFFu32;
@@ -187,7 +228,7 @@ fn screenshot()->Result<Shot,String> {
  }
 }
 struct App {
- config:Config, combos:[H;4], paths:[H;4], dwell:H, status:H,
+ config:Config, combos:[H;4], paths:[H;4], dwell:H, status:H, startup:H,
  flash:H, flash_dc:H, flash_bits:*mut u32, flash_start:Instant, flash_active:bool, flash_corner:usize,
  toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String,
  shutter:H, shutter_start:Instant, shutter_active:bool, shutter_wav:Vec<u8>,
@@ -218,6 +259,8 @@ unsafe fn build(h:H,a:&mut App) {
  }
  control(h,a.instance,"STATIC","Hold time (milliseconds)",0,22,344,190,22,0);
  a.dwell=CreateWindowExW(0x200,wide("EDIT").as_ptr(),wide(&a.config.dwell.to_string()).as_ptr(),CHILD|0x0080|0x2000,218,340,82,26,h,300,a.instance,null_mut());
+ a.startup=control(h,a.instance,"BUTTON","Run at Windows startup",0x00000003,330,342,270,26,500);
+ SendMessageW(a.startup,0x00F1,if startup_enabled() {1} else {0},0); // BM_SETCHECK
  control(h,a.instance,"BUTTON","Save settings",0x10000,22,384,130,32,400);
  control(h,a.instance,"STATIC","Minimize this window to keep corners active.",0,165,390,415,22,0);
  a.status=control(h,a.instance,"STATIC","Ready. Settings apply after saving.",0,22,428,565,36,0);
@@ -391,7 +434,13 @@ unsafe fn save_ui(a:&mut App) {
   if c.actions[i]==1 && c.paths[i].trim().is_empty() {label(a.status,&format!("Enter an application for {}.",NAMES[i]));return}
  }
  match save(&c) {
-  Ok(())=>{a.config=c;a.active=None;a.fired=true;label(a.status,"Settings saved. Corners are active.");},
+  Ok(())=>{a.config=c;a.active=None;a.fired=true;
+   let want=SendMessageW(a.startup,0x00F0,0,0)==1; // BM_GETCHECK
+   match set_startup(want) {
+    Ok(())=>label(a.status,"Settings saved. Corners are active."),
+    Err(e)=>label(a.status,&format!("Settings saved, but the startup setting failed: {e}"))
+   }
+  },
   Err(e)=>label(a.status,&format!("Could not save settings: {e}"))
  }
 }
@@ -493,7 +542,7 @@ pub fn run() {
  let shutter_class=wide("CornerPilotShutter");
  let wc5=WndClass {style:0,proc:Some(shutter_wnd),extra:0,wndextra:0,instance:inst,icon:0,cursor:0,brush:CreateSolidBrush(0x00FFFFFF),menu:null(),name:shutter_class.as_ptr()};
  if RegisterClassW(&wc5)==0 {return}
- let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,
+ let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,startup:0,
   flash:0,flash_dc:0,flash_bits:null_mut(),flash_start:Instant::now(),flash_active:false,flash_corner:0,
   toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),
   shutter:0,shutter_start:Instant::now(),shutter_active:false,shutter_wav:shutter_wav(),
