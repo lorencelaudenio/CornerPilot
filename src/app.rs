@@ -284,7 +284,7 @@ unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
   }
   2=>{
    match screenshot() {
-   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);toast(a,"Took a screenshot");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));},
+   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);preview_show(a);toast(a,"Took a screenshot");label(a.status,&format!("Saved {}",s.path.display()));},
    Err(e)=>{toast(a,"Screenshot failed");label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
   }}
   3=>{
@@ -348,6 +348,8 @@ unsafe fn toast(a:&App,text:&str) {
  if a.toast==0 {return}
  SetWindowTextW(a.toast,wide(text).as_ptr());
  let w=GetSystemMetrics(0); let ht=GetSystemMetrics(1);
+ // Raise above other topmost windows before showing.
+ SetWindowPos(a.toast,-1,0,0,0,0,0x0001|0x0002|0x0010);
  SetWindowPos(a.toast,-1,(w-TOAST_W)/2,(ht-TOAST_H)/2,TOAST_W,TOAST_H,0x0010|0x0040);
  InvalidateRect(a.toast,null(),1);
  SetTimer(a.toast,4,1200,None);
