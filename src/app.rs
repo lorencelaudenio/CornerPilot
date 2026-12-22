@@ -68,6 +68,7 @@ struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
 }
 #[link(name="kernel32")] extern "system" { fn GetModuleHandleW(name:*const W)->H; }
 #[link(name="shell32")] extern "system" { fn ShellExecuteW(h:H,op:*const W,file:*const W,params:*const W,dir:*const W,show:i32)->H; }
+#[link(name="winmm")] extern "system" { fn PlaySoundW(sound:*const W,module:H,flags:u32)->i32; }
 
 fn wide(s:&str)->Vec<W> { s.encode_utf16().chain(Some(0)).collect() }
 const CHILD:u32=0x40000000|0x10000000;
@@ -189,7 +190,7 @@ struct App {
  config:Config, combos:[H;4], paths:[H;4], dwell:H, status:H,
  flash:H, flash_dc:H, flash_bits:*mut u32, flash_start:Instant, flash_active:bool, flash_corner:usize,
  toast:H, preview:H, shot_w:i32, shot_h:i32, shot_pixels:Vec<u8>, shot_path:String,
- shutter:H, shutter_start:Instant, shutter_active:bool,
+ shutter:H, shutter_start:Instant, shutter_active:bool, shutter_wav:Vec<u8>,
  active:Option<usize>, entered:Instant, fired:bool, instance:H
 }
 static mut APP:*mut App=null_mut();
@@ -236,7 +237,7 @@ unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
   }
   2=>{
    match screenshot() {
-   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);toast(a,"Screenshot saved");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));MessageBeep(0x40);},
+   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);toast(a,"Screenshot saved");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));},
    Err(e)=>{toast(a,"Screenshot failed");label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
   }}
   3=>{
@@ -313,6 +314,37 @@ unsafe fn preview_show(a:&App) {
 }
 const SHUTTER_SECS:f32=0.22;
 const SHUTTER_ALPHA:u8=90;
+// Two short noise clicks with fast decay, close to a camera shutter.
+fn shutter_wav()->Vec<u8> {
+ const RATE:u32=22050;
+ let len=RATE*12/100;
+ let mut seed=0x12345678u32;
+ let mut noise=move||{seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;(seed as f32/4294967295.0)*2.0-1.0};
+ let mut samples=Vec::with_capacity(len as usize*2);
+ for i in 0..len {
+  let t=i as f32/RATE as f32;
+  let mut v=0.0;
+  for (start,amp) in [(0.0f32,0.8f32),(0.055,0.5)] {
+   let dt=t-start;
+   if dt>=0.0 {v+=amp*(-dt/0.008).exp()*noise();}
+  }
+  let s=(v.clamp(-1.0,1.0)*32767.0) as i16;
+  samples.extend_from_slice(&s.to_le_bytes());
+ }
+ let data=samples.len() as u32;
+ let mut w=Vec::with_capacity(44+samples.len());
+ w.extend_from_slice(b"RIFF"); w.extend_from_slice(&(36+data).to_le_bytes()); w.extend_from_slice(b"WAVE");
+ w.extend_from_slice(b"fmt "); w.extend_from_slice(&16u32.to_le_bytes());
+ w.extend_from_slice(&1u16.to_le_bytes()); w.extend_from_slice(&1u16.to_le_bytes());
+ w.extend_from_slice(&RATE.to_le_bytes()); w.extend_from_slice(&(RATE*2).to_le_bytes());
+ w.extend_from_slice(&2u16.to_le_bytes()); w.extend_from_slice(&16u16.to_le_bytes());
+ w.extend_from_slice(b"data"); w.extend_from_slice(&data.to_le_bytes()); w.extend_from_slice(&samples);
+ w
+}
+unsafe fn play_shutter(a:&App) {
+ if a.shutter_wav.is_empty() {return}
+ PlaySoundW(a.shutter_wav.as_ptr() as *const W,0,0x1|0x2|0x4); // ASYNC | NODEFAULT | MEMORY
+}
 unsafe fn shutter(a:&mut App) {
  if a.shutter==0 {return}
  let x=GetSystemMetrics(76); let y=GetSystemMetrics(77);
@@ -464,7 +496,7 @@ pub fn run() {
  let mut a=Box::new(App {config:load(),combos:[0;4],paths:[0;4],dwell:0,status:0,
   flash:0,flash_dc:0,flash_bits:null_mut(),flash_start:Instant::now(),flash_active:false,flash_corner:0,
   toast:0,preview:0,shot_w:0,shot_h:0,shot_pixels:Vec::new(),shot_path:String::new(),
-  shutter:0,shutter_start:Instant::now(),shutter_active:false,
+  shutter:0,shutter_start:Instant::now(),shutter_active:false,shutter_wav:shutter_wav(),
   active:None,entered:Instant::now(),fired:false,instance:inst});
  APP=&mut *a;
  let h=CreateWindowExW(0,class.as_ptr(),wide("Corner Pilot — Settings").as_ptr(),0x00CF0000 & !0x00040000,0x80000000u32 as i32,0x80000000u32 as i32,635,525,0,0,inst,null_mut());
@@ -495,6 +527,13 @@ mod tests {
  fn checksums_match_known_vectors() {
   assert_eq!(crc32(&[b"123456789"]),0xCBF43926);
   assert_eq!(adler32(b"Wikipedia"),0x11E60398);
+ }
+ #[test]
+ fn shutter_wav_is_valid() {
+  let w=shutter_wav();
+  assert_eq!(&w[..4],b"RIFF");
+  assert_eq!(&w[8..12],b"WAVE");
+  assert_eq!((w.len()-44) as u32,u32::from_le_bytes([w[40],w[41],w[42],w[43]]));
  }
  #[test]
  fn png_has_signature_and_chunks() {
