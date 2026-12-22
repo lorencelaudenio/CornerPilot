@@ -299,7 +299,7 @@ unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
   _=>{}
  }
 }
-const FLASH:i32=220;
+const FLASH:i32=320;
 unsafe fn render_flash(a:&mut App) {
  if !a.flash_active || a.flash==0 || a.flash_dc==0 || a.flash_bits.is_null() {return}
  let t=a.flash_start.elapsed().as_secs_f32()/0.45;
