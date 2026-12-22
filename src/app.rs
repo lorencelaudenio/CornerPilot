@@ -281,7 +281,7 @@ unsafe fn action(a:&mut App,h:H,kind:usize,path:&str) {
   }
   2=>{
    match screenshot() {
-   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);toast(a,"Screenshot saved");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));},
+   Ok(s)=>{a.shot_w=s.w;a.shot_h=s.h;a.shot_pixels=s.pixels;a.shot_path=s.path.to_string_lossy().into_owned();shutter(a);play_shutter(a);neon(a);toast(a,"Screenshot saved");preview_show(a);label(a.status,&format!("Saved {}",s.path.display()));},
    Err(e)=>{toast(a,"Screenshot failed");label(a.status,&format!("Screenshot failed: {e}"));MessageBeep(0x10);}
   }}
   3=>{
@@ -475,8 +475,8 @@ unsafe fn tick(a:&mut App,h:H) {
    a.fired=true;
    let kind=a.config.actions[i]; let path=a.config.paths[i].clone();
    // Screenshot first, effects after, so the feedback is not inside the capture.
-   if kind==2 {action(a,h,kind,&path);flash(a,i);neon(a);}
-   else {if kind!=0 {flash(a,i);neon(a);} action(a,h,kind,&path);}
+   if kind==2 {action(a,h,kind,&path);flash(a,i);}
+   else {if kind!=0 {flash(a,i);} action(a,h,kind,&path);}
   }
  }
 }
