@@ -22,8 +22,6 @@ struct Rect { left:i32, top:i32, right:i32, bottom:i32 }
 struct Paint { dc:H, erase:i32, rect:Rect, restore:i32, inc:i32, reserved:[u8;32] }
 #[repr(C)] #[derive(Default)]
 struct MonitorInfo { size:u32, rect:Rect, work:Rect, flags:u32 }
-#[repr(C)] #[derive(Default)]
-struct TrackMouse { size:u32, flags:u32, hwnd:H, hover:u32 }
 #[repr(C)]
 struct BrowseInfo { owner:H, pidl:*mut c_void, display:*const W, title:*const W, flags:u32, callback:Option<unsafe extern "system" fn(H,u32,isize,isize)->i32>, data:isize, image:u32 }
 #[repr(C)]
@@ -73,7 +71,6 @@ struct Guid { d1:u32, d2:u16, d3:u16, d4:[u8;8] }
  fn UpdateLayeredWindow(h:H,dst:H,pt:*const Point,size:*const Sz,src:H,srcpt:*const Point,key:u32,blend:*const Blend,flags:u32)->i32;
  fn SetLayeredWindowAttributes(h:H,key:u32,alpha:u8,flags:u32)->i32;
  fn SetProcessDPIAware()->i32;
- fn TrackMouseEvent(t:*mut TrackMouse)->i32;
  fn SetCursor(c:H)->H;
  fn FindWindowW(class:*const W,name:*const W)->H;
  fn PostMessageW(h:H,msg:u32,w:usize,l:isize)->i32;
@@ -89,6 +86,8 @@ struct Guid { d1:u32, d2:u16, d3:u16, d4:[u8;8] }
  fn CreateDIBSection(dc:H,info:*const Bmi,usage:u32,bits:*mut *mut c_void,section:H,offset:u32)->H;
  fn CreateSolidBrush(color:u32)->H;
  fn CreatePen(style:i32,width:i32,color:u32)->H;
+ fn MoveToEx(dc:H,x:i32,y:i32,p:*mut Point)->i32;
+ fn LineTo(dc:H,x:i32,y:i32)->i32;
  fn RoundRect(dc:H,l:i32,t:i32,r:i32,b:i32,w:i32,h:i32)->i32;
  fn Ellipse(dc:H,l:i32,t:i32,r:i32,b:i32)->i32;
  fn SetBkColor(dc:H,color:u32)->u32;
@@ -126,7 +125,6 @@ fn wide(s:&str)->Vec<W> { s.encode_utf16().chain(Some(0)).collect() }
 // Win32 COLORREF is 0x00BBGGRR, not the usual RGB hex order.
 const fn rgb(r:u32,g:u32,b:u32)->u32 {r|(g<<8)|(b<<16)}
 const CHILD:u32=0x40000000|0x10000000;
-const NAMES:[&str;4]=["Top left","Top right","Bottom left","Bottom right"];
 
 // Actions assigned to corners. Menu order matches MENU_ITEMS.
 const ACT_LAUNCH:usize=0;
@@ -384,16 +382,15 @@ const SCREEN_H:i32=376;
 const SCREEN_W:i32=CW-2*MX;
 const ZONE_GAP:i32=16;
 const ZONE_INSET:i32=22;
-const ZONE_W:i32=(SCREEN_W-2*ZONE_INSET-ZONE_GAP)/2;
-const ZONE_H:i32=(SCREEN_H-2*ZONE_INSET-ZONE_GAP)/2;
+const ZONE_SIDE:i32=(SCREEN_H-2*ZONE_INSET-ZONE_GAP)/2;
 const MENU_W:i32=240;
 const MENU_ITEM_H:i32=28;
 const MENU_PAD:i32=8;
 fn zone_design(i:usize)->(i32,i32,i32,i32) {
- let x0=MX+ZONE_INSET; let y0=SCREEN_TOP+ZONE_INSET;
- let x=if i%2==0 {x0} else {x0+ZONE_W+ZONE_GAP};
- let y=if i<2 {y0} else {y0+ZONE_H+ZONE_GAP};
- (x,y,x+ZONE_W,y+ZONE_H)
+ // Square zones sitting exactly in the four corners of the screen panel.
+ let x=if i%2==0 {MX+ZONE_INSET} else {MX+SCREEN_W-ZONE_INSET-ZONE_SIDE};
+ let y=if i<2 {SCREEN_TOP+ZONE_INSET} else {SCREEN_TOP+SCREEN_H-ZONE_INSET-ZONE_SIDE};
+ (x,y,x+ZONE_SIDE,y+ZONE_SIDE)
 }
 fn zone_rect(i:usize)->Rect { let (l,t,r,b)=zone_design(i); rect(l,t,r,b) }
 fn panel_rect()->Rect {rect(MX,SCREEN_TOP,MX+SCREEN_W,SCREEN_TOP+SCREEN_H)}
@@ -429,7 +426,7 @@ struct App {
  shutter:H, shutter_start:Instant, shutter_active:bool, shutter_wav:Vec<u8>,
  neon:H, neon_dc:H, neon_bmp:H, neon_bits:*mut u32, neon_w:i32, neon_h:i32, neon_start:Instant, neon_active:bool,
  active:Option<usize>, entered:Instant, fired:bool, instance:H,
- hover:[f32;4], hover_target:Option<usize>, tracking:bool, menu:Option<usize>, menu_hover:Option<usize>, pulse:[f32;4]
+ menu:Option<usize>, menu_hover:Option<usize>
 }
 static mut APP:*mut App=null_mut();
 unsafe fn set_status(a:&mut App,s:&str) {a.status_msg=s.into();if a.wnd!=0 {InvalidateRect(a.wnd,null(),1);}}
@@ -513,6 +510,50 @@ unsafe fn draw_text(dc:H,font:H,color:u32,s:&str,r:Rect,fmt:u32) {
  DrawTextW(dc,t.as_ptr(),(t.len()-1) as i32,&mut rr,fmt);
  SelectObject(dc,of);
 }
+unsafe fn text_height(dc:H,font:H,s:&str,width:i32)->i32 {
+ let of=SelectObject(dc,font);
+ let mut r=Rect {left:0,top:0,right:width,bottom:0};
+ let t=wide(s);
+ DrawTextW(dc,t.as_ptr(),(t.len()-1) as i32,&mut r,0x10|0x400); // DT_WORDBREAK | DT_CALCRECT
+ SelectObject(dc,of);
+ r.bottom-r.top
+}
+// L-shaped gradient corner line, rounded at the joint, pointing at the zone's corner.
+unsafe fn corner_mark(dc:H,r:Rect,i:usize,configured:bool) {
+ let bright=if configured {rgb(0x3B,0x82,0xF6)} else {rgb(0x2A,0x3A,0x52)};
+ let fade=rgb(0x0E,0x11,0x18); // panel color
+ let th=sc(4); let len=sc(56); let inset=sc(10);
+ let (cx,cy)=match i {
+  0=>(r.left+inset,r.top+inset),
+  1=>(r.right-inset,r.top+inset),
+  2=>(r.left+inset,r.bottom-inset),
+  _=>(r.right-inset,r.bottom-inset)
+ };
+ let dx=if i%2==0 {1} else {-1};
+ let dy=if i<2 {1} else {-1};
+ let steps=10;
+ for k in 0..steps {
+  let t0=(k*len/steps) as i32; let t1=((k+1)*len/steps) as i32;
+  let c=lerp(bright,fade,(k as f32+0.5)/steps as f32);
+  let pen=CreatePen(0,th,c);
+  let old=SelectObject(dc,pen);
+  // Horizontal arm.
+  let (x0,x1)=if dx>0 {(cx+t0,cx+t1)} else {(cx-t1,cx-t0)};
+  MoveToEx(dc,x0,cy,null_mut());
+  LineTo(dc,x1,cy);
+  // Vertical arm.
+  let (y0,y1)=if dy>0 {(cy+t0,cy+t1)} else {(cy-t1,cy-t0)};
+  MoveToEx(dc,cx,y0,null_mut());
+  LineTo(dc,cx,y1);
+  SelectObject(dc,old); DeleteObject(pen);
+ }
+ // Rounded joint and rounded arm ends.
+ fill_ellipse(dc,bright,Rect {left:cx-th/2,top:cy-th/2,right:cx+th/2,bottom:cy+th/2});
+ let ex=if dx>0 {cx+len} else {cx-len};
+ let ey=if dy>0 {cy+len} else {cy-len};
+ fill_ellipse(dc,fade,Rect {left:ex-th/2,top:cy-th/2,right:ex+th/2,bottom:cy+th/2});
+ fill_ellipse(dc,fade,Rect {left:cx-th/2,top:ey-th/2,right:cx+th/2,bottom:ey+th/2});
+}
 fn file_label(p:&str)->String {
  let name=PathBuf::from(p.trim()).file_name().map(|s|s.to_string_lossy().into_owned());
  match name {Some(n) if !n.is_empty()=>n, _=>p.trim().to_string()}
@@ -534,42 +575,16 @@ unsafe fn build(h:H,a:&mut App) {
  SendMessageW(a.dwell,0x0030,a.font_text as usize,1); // WM_SETFONT
 }
 unsafe fn paint_zone(a:&App,dc:H,i:usize) {
- const ACCENT:u32=rgb(0x3B,0x82,0xF6);
- const PANEL:u32=rgb(0x0F,0x13,0x1C);
  let r=zone_rect(i);
- let hov=a.hover[i].clamp(0.0,1.0);
  let configured=a.config.actions[i]!=ACT_NONE;
- // Soft glow made of expanding rounded strokes.
- for k in (1..=4).rev() {
-  let grow=sc(k*5);
-  let inten=(hov*(1.0-k as f32/6.0)).max(0.0);
-  if inten<0.02 {continue}
-  let c=lerp(PANEL,ACCENT,inten*0.8);
-  stroke_round(dc,c,sc(2),Rect {left:r.left-grow,top:r.top-grow,right:r.right+grow,bottom:r.bottom+grow},sc(18)+grow);
- }
- let fill=lerp(rgb(0x13,0x19,0x26),rgb(0x1B,0x30,0x48),hov*0.7);
- fill_round(dc,fill,r,sc(18));
- let border=lerp(if configured {rgb(0x2E,0x5A,0x96)} else {rgb(0x22,0x2B,0x3A)},ACCENT,hov);
- stroke_round(dc,border,sc(1),r,sc(18));
- if hov>0.05 {
-  stroke_round(dc,lerp(rgb(0x13,0x19,0x26),ACCENT,hov*0.7),sc(1),Rect {left:r.left+sc(2),top:r.top+sc(2),right:r.right-sc(2),bottom:r.bottom-sc(2)},sc(16));
- }
- let p=a.pulse[i];
- if p>0.0 {
-  let grow=sc(((1.0-p)*22.0) as i32);
-  stroke_round(dc,lerp(PANEL,ACCENT,p*0.9),sc(2),Rect {left:r.left-grow,top:r.top-grow,right:r.right+grow,bottom:r.bottom+grow},sc(18)+grow);
- }
- // Corner glyph: outlined screen with a filled square in that corner.
- let g=Rect {left:r.left+sc(18),top:r.top+sc(18),right:r.left+sc(52),bottom:r.top+sc(52)};
- stroke_round(dc,lerp(rgb(0x30,0x3A,0x4C),ACCENT,hov*0.6),sc(1),g,sc(9));
- let sq=sc(12);
- let bx=if i%2==0 {g.left+sc(5)} else {g.right-sc(5)-sq};
- let by=if i<2 {g.top+sc(5)} else {g.bottom-sc(5)-sq};
- fill_round(dc,if configured {ACCENT} else {rgb(0x32,0x3C,0x4E)},Rect {left:bx,top:by,right:bx+sq,bottom:by+sq},sc(3));
- draw_text(dc,a.font_small,rgb(0x9A,0xA5,0xB8),NAMES[i],Rect {left:r.left+sc(62),top:r.top+sc(18),right:r.right-sc(30),bottom:r.top+sc(40)},0x24);
- if configured {fill_ellipse(dc,ACCENT,Rect {left:r.right-sc(22),top:r.top+sc(22),right:r.right-sc(14),bottom:r.top+sc(30)});}
+ corner_mark(dc,r,i,configured);
  let label=corner_label(a,i);
- draw_text(dc,a.font_text,if configured {rgb(0xE8,0xEC,0xF4)} else {rgb(0x5B,0x64,0x78)},&label,Rect {left:r.left+sc(18),top:r.top+sc(76),right:r.right-sc(18),bottom:r.top+sc(108)},0x24|0x8000);
+ // Text sits inside the L, tucked near its corner, aligned toward that corner.
+ let mut tr=if i<2 {Rect {left:r.left+sc(22),top:r.top+sc(22),right:r.right-sc(22),bottom:r.top+sc(120)}}
+  else {Rect {left:r.left+sc(22),top:r.bottom-sc(120),right:r.right-sc(22),bottom:r.bottom-sc(22)}};
+ if i>=2 {tr.top=(tr.bottom-text_height(dc,a.font_text,&label,tr.right-tr.left)).max(r.top+sc(22));}
+ let fmt=if i%2==1 {0x12} else {0x10}; // DT_WORDBREAK, plus DT_RIGHT on right corners
+ draw_text(dc,a.font_text,if configured {rgb(0xE8,0xEC,0xF4)} else {rgb(0x5B,0x64,0x78)},&label,tr,fmt);
 }
 unsafe fn paint_menu(a:&App,dc:H,i:usize) {
  const ACCENT:u32=rgb(0x3B,0x82,0xF6);
@@ -591,7 +606,7 @@ unsafe fn paint_menu(a:&App,dc:H,i:usize) {
 unsafe fn paint(a:&App,dc:H) {
  if a.bg_dc!=0 {BitBlt(dc,0,0,cw(),ch(),a.bg_dc,0,0,0x00CC0020);}
  draw_text(dc,a.font_title,rgb(0xE8,0xEC,0xF4),"CORNER PILOT",rect(MX,18,MX+400,50),0x20);
- draw_text(dc,a.font_small,rgb(0x9A,0xA5,0xB8),"Click a corner to assign its action. Hover to preview.",rect(MX,52,CW-MX,74),0x20);
+ draw_text(dc,a.font_small,rgb(0x9A,0xA5,0xB8),"Click a corner to assign its action.",rect(MX,52,CW-MX,74),0x20);
  let panel=panel_rect();
  fill_round(dc,rgb(0x0E,0x11,0x18),panel,sc(22));
  stroke_round(dc,rgb(0x1F,0x29,0x38),sc(1),panel,sc(22));
@@ -850,22 +865,7 @@ unsafe fn neon_tick(a:&mut App) {
  UpdateLayeredWindow(a.neon,screen,&dst,&size,a.neon_dc,&src,0,&blend,2);
  ReleaseDC(0,screen);
 }
-fn approach(v:&mut f32,target:f32,rate:f32)->bool {
- let d=target-*v;
- if d.abs()<0.02 {let changed=*v!=target;*v=target;changed}
- else {*v+=d*rate;true}
-}
-unsafe fn animate(a:&mut App,h:H) {
- let mut changed=false;
- for i in 0..4 {
-  let target=if Some(i)==a.hover_target || a.menu==Some(i) {1.0} else {0.0};
-  changed|=approach(&mut a.hover[i],target,0.3);
-  if a.pulse[i]>0.0 {a.pulse[i]=(a.pulse[i]-0.06).max(0.0);changed=true;}
- }
- if changed {InvalidateRect(h,null(),1);}
-}
 unsafe fn tick(a:&mut App,h:H) {
- animate(a,h);
  let mut p=Point::default(); if GetCursorPos(&mut p)==0 {return}
  // Four corners of the primary display, with a small activation zone.
  let w=GetSystemMetrics(0); let ht=GetSystemMetrics(1); let z=sc(5).max(5);
@@ -898,7 +898,6 @@ unsafe fn choose(a:&mut App,h:H,i:usize,j:usize) {
  } else {
   match browse_exe(h) {Some(p)=>{a.config.paths[i]=p;a.config.actions[i]=ACT_LAUNCH;},None=>{InvalidateRect(h,null(),1);return}}
  }
- a.pulse[i]=1.0;
  if let Err(e)=save(&a.config) {set_status(a,&format!("Could not save settings: {e}"));}
  InvalidateRect(h,null(),1);
 }
@@ -936,7 +935,7 @@ unsafe extern "system" fn wnd(h:H,m:u32,w:usize,l:isize)->isize {
  if APP.is_null() {return DefWindowProcW(h,m,w,l)}
  // Popup menus can dispatch messages recursively. Ignore timer ticks during menu interaction.
  match m {
-  0x0001=>{(*APP).wnd=h;build(h,&mut *APP);SetTimer(h,1,30,None);0},
+  0x0001=>{(*APP).wnd=h;build(h,&mut *APP);SetTimer(h,1,50,None);0},
   0x000F=>{
    let mut ps:Paint=std::mem::zeroed();
    let dc=BeginPaint(h,&mut ps);
@@ -953,23 +952,13 @@ unsafe extern "system" fn wnd(h:H,m:u32,w:usize,l:isize)->isize {
   0x0200=>{ // WM_MOUSEMOVE
    let x=(l & 0xffff) as i16 as i32; let y=((l>>16) & 0xffff) as i16 as i32;
    let a=&mut *APP;
-   let old=(a.hover_target,a.menu_hover);
-   a.hover_target=if a.menu.is_some() {None} else {(0..4).find(|&i|inside(zone_rect(i),x,y))};
+   let old=a.menu_hover;
    a.menu_hover=a.menu.and_then(|ci|(0..MENU_ITEMS.len()).find(|&j|inside(menu_item_rect(ci,j),x,y)));
-   if !a.tracking {
-    let mut t=TrackMouse {hwnd:h,flags:2,..Default::default()}; // TME_LEAVE
-    t.size=std::mem::size_of::<TrackMouse>() as u32;
-    TrackMouseEvent(&mut t); a.tracking=true;
-   }
    let hand=(0..4).any(|i|inside(zone_rect(i),x,y)) || a.menu_hover.is_some() || inside(toggle_rect(),x,y) || inside(save_rect(),x,y);
    let cursor=if hand {32649usize} else {32512usize}; // IDC_HAND / IDC_ARROW
    SetCursor(LoadCursorW(0,cursor as *const W));
-   if (a.hover_target,a.menu_hover)!=old {InvalidateRect(h,null(),1);}
+   if a.menu_hover!=old {InvalidateRect(h,null(),1);}
    0
-  },
-  0x02A3=>{ // WM_MOUSELEAVE
-   let a=&mut *APP; a.hover_target=None; a.menu_hover=None; a.tracking=false;
-   InvalidateRect(h,null(),1); 0
   },
   0x0008=>{ // WM_KILLFOCUS: a click outside the app closes the menu
    let a=&mut *APP;
@@ -1141,7 +1130,7 @@ pub fn run() {
    shutter:0,shutter_start:Instant::now(),shutter_active:false,shutter_wav:shutter_wav(),
    neon:0,neon_dc:0,neon_bmp:0,neon_bits:null_mut(),neon_w:0,neon_h:0,neon_start:Instant::now(),neon_active:false,
    active:None,entered:Instant::now(),fired:false,instance:inst,
-   hover:[0.0;4],hover_target:None,tracking:false,menu:None,menu_hover:None,pulse:[0.0;4]});
+   menu:None,menu_hover:None});
   APP=&mut *a;
   a.font_title=CreateFontW(-sc(30),0,0,0,700,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
   a.font_text=CreateFontW(-sc(16),0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
