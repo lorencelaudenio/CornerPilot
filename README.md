@@ -2,9 +2,9 @@
 
 ![Corner Pilot](docs/hero.png)
 
-![Settings window](docs/settings.png)
+![Main window](docs/settings.png)
 
-A native Windows desktop app written in Rust. Rest the pointer in a corner of the primary display to trigger its configured action.
+A native Windows desktop app written in Rust. Rest the pointer in a corner of the primary display to trigger its configured action, and assign the four corners from one compact window.
 
 ## Build and run
 
@@ -15,24 +15,49 @@ Install the Rust stable toolchain with the Windows MSVC target and the Microsoft
 
 The executable can be copied to another Windows machine of the same architecture. No third-party Rust crates are required.
 
+## Hot corners
+
+The main window shows the four corners of a screen. Click a corner to open its action menu:
+
+- Launch Application
+- Screenshot Desktop
+- Screenshot Active Window
+- Show Action Menu
+- Open File
+- Open Folder
+- Lock Workstation
+- Show Desktop
+- Browse...
+
+Launch Application, Open File and Open Folder use the native Windows file picker. Browse... picks an .exe and assigns Launch Application with that path. A corner shows its assigned action, or the executable file name such as notepad.exe. Unconfigured corners show "Click to configure", and configured corners get a blue indicator. Assignments save immediately.
+
+Hold time ranges from 100 to 5000 milliseconds and defaults to 500. The pointer must stay in the 5-pixel corner zone for the hold time. Move out of the corner before it can trigger again.
+
+When a corner action triggers, a blue glow pops in that corner and fades out, a neon frame pulses around the screen edges, a toast names the running action, and screenshots play a shutter sound.
+
+## Screenshots
+
+Screenshot Desktop captures the display under the pointer. Screenshot Active Window captures the foreground window. Files are PNG and saved in %USERPROFILE%\Pictures\CornerPilot, one new file per capture.
+
+A preview appears at the bottom left with Keep and Discard buttons; Discard deletes the file. Click the preview image to open the file in the default picture viewer. The preview hides after 15 seconds, which keeps the file. Protected content may appear black due to Windows capture restrictions. The app does not automatically delete screenshots.
+
 ## Settings
 
-Choose an action for each corner, enter an executable name or full path for Launch application, or use Browse to pick an exe, and select Save settings. Hold time ranges from 100 to 5000 milliseconds. The Run at Windows startup checkbox adds or removes a startup entry when you save. Move out of the corner before triggering it again. When a corner action triggers, a blue glow pops in that corner and fades out, and a neon frame pulses around the screen edges. A toast in the middle of the screen names the running action, such as Opening notepad or Taking screenshot.
+Hold time, Run at Windows startup, and Save settings. Settings are stored under %LOCALAPPDATA%\CornerPilot\settings.txt.
 
-The defaults are Notepad at top left, disabled at top right, desktop screenshot at bottom left, and an action menu at bottom right. The menu offers Notepad, screenshot, and settings.
-
-Minimize the settings window to keep the app running. Closing the window exits the app. Settings are saved under %LOCALAPPDATA%\CornerPilot\settings.txt.
+Minimize the settings window to keep the app running. Closing the window exits the app.
 
 ## Run at startup
 
-To start Corner Pilot with Windows, use either method:
+The Run at Windows startup toggle creates or removes a shortcut at:
 
-1. In the app: open the settings window, check Run at Windows startup, then select Save settings. This adds a startup entry named CornerPilot under HKCU\Software\Microsoft\Windows\CurrentVersion\Run. Uncheck it and save to remove the entry.
-2. Manually: press Win+R, type `shell:startup`, press Enter, and put a shortcut to `corner-pilot.exe` in the folder that opens.
+    %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\CornerPilot.lnk
 
-The app has no tray icon, so it stays running only while the settings window is minimized.
+The shortcut starts Corner Pilot with the --startup argument, so it runs hidden in the background with hot corners active. The toggle reflects the actual shortcut, not a saved flag. Disabling deletes only the shortcut.
 
-Screenshots capture only the display under the pointer, so a multi-monitor setup saves one screen, not the whole desktop. Files are PNG and saved in %USERPROFILE%\Pictures\CornerPilot. Each capture creates a new file. A preview appears at the bottom left with Keep and Discard buttons; Discard deletes the file. Click the preview image to open the file in the default picture viewer. The preview hides after 15 seconds, which keeps the file. Protected content may appear black due to Windows capture restrictions. The app does not automatically delete screenshots.
+Manual alternative: press Win+R, type `shell:startup`, press Enter, and put a shortcut to `corner-pilot.exe` in the folder that opens.
+
+When Windows starts the app, no window is shown. Start corner-pilot.exe again to open and center the settings window; only one instance runs at a time.
 
 ## Scope
 
